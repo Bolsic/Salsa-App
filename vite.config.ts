@@ -32,6 +32,17 @@ export default defineConfig({
       devOptions: { enabled: false },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/@supabase') || id.includes('node_modules/@realtime')) return 'supabase'
+          if (id.includes('node_modules/react')) return 'react'
+          if (id.includes('node_modules/dexie')) return 'dexie'
+        },
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     setupFiles: './tests/setup.ts',

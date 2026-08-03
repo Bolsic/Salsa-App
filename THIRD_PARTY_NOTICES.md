@@ -16,5 +16,6 @@ Exact source paths, conversion details, and SHA-256 values are in
 
 ## Open-source libraries
 
-The application uses React, TypeScript, Vite, Dexie, Workbox, Vitest, Testing Library,
-and Playwright. Their license metadata is included in their published npm packages.
+The application uses React, TypeScript, Vite, Dexie, Supabase JS, Workbox, Vitest,
+Testing Library, and Playwright. Their license metadata is included in their
+published npm packages.

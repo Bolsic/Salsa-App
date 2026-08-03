@@ -5,5 +5,8 @@ playwright-report/
 test-results/
 .vite/
 *.local
+.env
+.env.*
+!.env.example
 .DS_Store
 

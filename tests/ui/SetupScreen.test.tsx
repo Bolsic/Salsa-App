@@ -15,11 +15,13 @@ describe('SetupScreen', () => {
         selectedCount={4}
         totalCount={6}
         canInstall={false}
+        accountLabel="Sign in (optional)"
         onBpmChange={vi.fn()}
         onDurationChange={onDurationChange}
         onRhythmChange={onRhythmChange}
         onOpenLibrary={vi.fn()}
         onOpenAcknowledgements={vi.fn()}
+        onOpenAccount={vi.fn()}
         onInstall={vi.fn()}
         onStart={onStart}
       />,
@@ -39,11 +41,13 @@ describe('SetupScreen', () => {
         selectedCount={0}
         totalCount={6}
         canInstall={false}
+        accountLabel="Sign in (optional)"
         onBpmChange={vi.fn()}
         onDurationChange={vi.fn()}
         onRhythmChange={vi.fn()}
         onOpenLibrary={vi.fn()}
         onOpenAcknowledgements={vi.fn()}
+        onOpenAccount={vi.fn()}
         onInstall={vi.fn()}
         onStart={vi.fn()}
       />,

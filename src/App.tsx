@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { User } from '@supabase/supabase-js'
 import { PracticeSessionController } from './audio'
+import {
+  accountBackendConfigurationError,
+  accountBackendConfigured,
+  CloudSyncService,
+  sendPasswordReset,
+  signInWithPassword,
+  signOut,
+  signUpWithPassword,
+  supabase,
+  updatePassword,
+  type SyncStatus,
+} from './auth'
 import type { Figure, PracticeConfig, PracticeSnapshot, RhythmPattern } from './core'
 import {
   DEFAULT_PREFERENCES,
+  database,
   deleteFigure,
   getPreferences,
   initializeDatabase,
@@ -10,13 +24,14 @@ import {
   restoreStarterFigures,
   saveFigure,
   savePreferences,
+  SalsaDatabase,
   type SessionPreferences,
 } from './data'
 import { releasePracticeWakeLock, requestPracticeWakeLock } from './platform/wakeLock'
 import { updateServiceWorker } from './pwa'
-import { AcknowledgementsScreen, FigureLibraryScreen, PracticeScreen, SetupScreen } from './ui'
+import { AccountScreen, AcknowledgementsScreen, FigureLibraryScreen, PracticeScreen, SetupScreen } from './ui'
 
-type Screen = 'setup' | 'library' | 'practice' | 'acknowledgements'
+type Screen = 'setup' | 'library' | 'practice' | 'acknowledgements' | 'account'
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>
@@ -33,24 +48,86 @@ export default function App() {
   const [wakeWarning, setWakeWarning] = useState<string | null>(null)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const [updateAvailable, setUpdateAvailable] = useState(false)
+  const [authReady, setAuthReady] = useState(() => supabase === null)
+  const [user, setUser] = useState<User | null>(null)
+  const [recoveryMode, setRecoveryMode] = useState(() => new URLSearchParams(window.location.search).has('reset-password'))
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle')
+  const [syncMessage, setSyncMessage] = useState<string | null>(null)
   const controller = useRef<PracticeSessionController | null>(null)
+  const activeDatabase = useRef<SalsaDatabase>(database)
+  const activeSync = useRef<CloudSyncService | null>(null)
 
   const selectedCount = useMemo(() => figures.filter((figure) => figure.selected).length, [figures])
+  const userId = user?.id ?? null
 
   const reportError = useCallback((error: unknown) => {
     setMessage(error instanceof Error ? error.message : 'Something went wrong. Please try again.')
   }, [])
 
-  const refreshFigures = useCallback(async () => {
-    setFigures(await listFigures())
+  const refreshFigures = useCallback(async (db = activeDatabase.current) => {
+    const next = await listFigures(db)
+    setFigures(next)
+    return next
   }, [])
 
   useEffect(() => {
+    if (!supabase) return
     let cancelled = false
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (cancelled) return
+      if (error) reportError(error)
+      setUser(data.session?.user ?? null)
+      setAuthReady(true)
+    })
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (cancelled) return
+      setUser(session?.user ?? null)
+      setAuthReady(true)
+      if (event === 'PASSWORD_RECOVERY') {
+        setRecoveryMode(true)
+        setScreen('account')
+      }
+    })
+    return () => {
+      cancelled = true
+      subscription.unsubscribe()
+    }
+  }, [reportError])
+
+  useEffect(() => {
+    if (!authReady) return
+    let cancelled = false
+    const db = userId ? new SalsaDatabase(`salsa-practice-caller-account-${userId}`) : database
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setLoading(true)
+        setSyncMessage(null)
+        if (!userId) setSyncStatus('idle')
+      }
+    })
+
     void (async () => {
       try {
-        await initializeDatabase()
-        const [storedFigures, storedPreferences] = await Promise.all([listFigures(), getPreferences()])
+        await initializeDatabase(database)
+        if (db !== database) await initializeDatabase(db)
+        const sync = userId && supabase
+          ? new CloudSyncService(supabase, userId, db, (status, detail) => {
+            if (!cancelled) {
+              setSyncStatus(status)
+              setSyncMessage(detail ?? null)
+            }
+          })
+          : null
+        activeDatabase.current = db
+        activeSync.current = sync
+        if (sync) {
+          try {
+            await sync.initialize(database)
+          } catch {
+            // The account's isolated local cache remains usable when cloud sync fails.
+          }
+        }
+        const [storedFigures, storedPreferences] = await Promise.all([listFigures(db), getPreferences(db)])
         if (!cancelled) {
           setFigures(storedFigures)
           setPreferences(storedPreferences)
@@ -61,8 +138,16 @@ export default function App() {
         if (!cancelled) setLoading(false)
       }
     })()
-    return () => { cancelled = true }
-  }, [reportError])
+
+    return () => {
+      cancelled = true
+      if (activeDatabase.current === db) {
+        activeDatabase.current = database
+        activeSync.current = null
+      }
+      if (db !== database) db.close()
+    }
+  }, [authReady, reportError, userId])
 
   useEffect(() => {
     const handleInstall = (event: Event) => {
@@ -105,6 +190,26 @@ export default function App() {
     }
   }, [pauseForBackground])
 
+  useEffect(() => {
+    const synchronize = () => {
+      const sync = activeSync.current
+      const db = activeDatabase.current
+      if (!sync) return
+      void sync.refreshFromCloud().then(async () => {
+        const [nextFigures, nextPreferences] = await Promise.all([listFigures(db), getPreferences(db)])
+        setFigures(nextFigures)
+        setPreferences(nextPreferences)
+      }).catch(reportError)
+    }
+    const syncWhenVisible = () => { if (document.visibilityState === 'visible') synchronize() }
+    window.addEventListener('online', synchronize)
+    document.addEventListener('visibilitychange', syncWhenVisible)
+    return () => {
+      window.removeEventListener('online', synchronize)
+      document.removeEventListener('visibilitychange', syncWhenVisible)
+    }
+  }, [reportError])
+
   useEffect(() => () => {
     void releasePracticeWakeLock()
     void controller.current?.dispose()
@@ -112,7 +217,10 @@ export default function App() {
 
   const updatePreferences = useCallback((next: SessionPreferences) => {
     setPreferences(next)
-    void savePreferences(next).catch(reportError)
+    const db = activeDatabase.current
+    void savePreferences(next, db)
+      .then(() => activeSync.current?.queueSettings(next))
+      .catch(reportError)
   }, [reportError])
 
   const config = useCallback((): PracticeConfig => ({
@@ -184,6 +292,7 @@ export default function App() {
 
   const persistFigure = async (id: string | null, name: string, durationEightCounts: number): Promise<boolean> => {
     try {
+      const db = activeDatabase.current
       const existing = id ? figures.find((figure) => figure.id === id) : null
       await saveFigure({
         id: id ?? undefined,
@@ -191,8 +300,9 @@ export default function App() {
         durationEightCounts,
         selected: existing?.selected,
         frequency: existing?.frequency,
-      })
-      await refreshFigures()
+      }, db)
+      const next = await refreshFigures(db)
+      await activeSync.current?.queueLibrary(next)
       return true
     } catch (error) {
       reportError(error)
@@ -212,11 +322,13 @@ export default function App() {
           selectedCount={selectedCount}
           totalCount={figures.length}
           canInstall={installPrompt !== null}
+          accountLabel={user?.email ? 'Account' : 'Sign in (optional)'}
           onBpmChange={(bpm) => updatePreferences({ ...preferences, bpm })}
           onDurationChange={(durationMs) => updatePreferences({ ...preferences, durationMs })}
           onRhythmChange={(rhythmPattern: RhythmPattern) => updatePreferences({ ...preferences, rhythmPattern })}
           onOpenLibrary={() => setScreen('library')}
           onOpenAcknowledgements={() => setScreen('acknowledgements')}
+          onOpenAccount={() => setScreen('account')}
           onInstall={() => {
             void installPrompt?.prompt().then(() => installPrompt.userChoice).finally(() => setInstallPrompt(null))
           }}
@@ -229,11 +341,21 @@ export default function App() {
           figures={figures}
           onBack={() => setScreen('setup')}
           onToggle={(figure, selected) => {
-            void saveFigure({ ...figure, selected }).then(refreshFigures).catch(reportError)
+            const db = activeDatabase.current
+            void saveFigure({ ...figure, selected }, db)
+              .then(() => refreshFigures(db))
+              .then((next) => activeSync.current?.queueLibrary(next))
+              .catch(reportError)
           }}
           onSave={persistFigure}
-          onDelete={(figure) => { void deleteFigure(figure.id).then(refreshFigures).catch(reportError) }}
-          onRestore={() => { void restoreStarterFigures().then(refreshFigures).catch(reportError) }}
+          onDelete={(figure) => {
+            const db = activeDatabase.current
+            void deleteFigure(figure.id, db).then(() => refreshFigures(db)).then((next) => activeSync.current?.queueLibrary(next)).catch(reportError)
+          }}
+          onRestore={() => {
+            const db = activeDatabase.current
+            void restoreStarterFigures(db).then(() => refreshFigures(db)).then((next) => activeSync.current?.queueLibrary(next)).catch(reportError)
+          }}
         />
       )}
 
@@ -252,6 +374,32 @@ export default function App() {
       )}
 
       {screen === 'acknowledgements' && <AcknowledgementsScreen onBack={() => setScreen('setup')} />}
+
+      {screen === 'account' && (
+        <AccountScreen
+          configured={accountBackendConfigured && supabase !== null}
+          configurationError={accountBackendConfigurationError}
+          userEmail={user?.email ?? null}
+          syncStatus={syncStatus}
+          syncMessage={syncMessage}
+          recoveryMode={recoveryMode}
+          onBack={() => setScreen('setup')}
+          onSignIn={signInWithPassword}
+          onSignUp={signUpWithPassword}
+          onResetRequest={sendPasswordReset}
+          onPasswordUpdate={async (password) => { await updatePassword(password); setRecoveryMode(false) }}
+          onSignOut={async () => { await signOut(); setScreen('setup') }}
+          onSync={async () => {
+            const sync = activeSync.current
+            if (!sync) return
+            await sync.refreshFromCloud()
+            const db = activeDatabase.current
+            const [nextFigures, nextPreferences] = await Promise.all([listFigures(db), getPreferences(db)])
+            setFigures(nextFigures)
+            setPreferences(nextPreferences)
+          }}
+        />
+      )}
 
       {message && (
         <div className="snackbar" role="status">

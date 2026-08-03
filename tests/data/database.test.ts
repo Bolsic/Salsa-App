@@ -9,6 +9,9 @@ import {
   initializeDatabase,
   listFigures,
   restoreStarterFigures,
+  enqueueLibrarySync,
+  enqueueSettingsSync,
+  listSyncOperations,
   saveFigure,
   savePreferences,
 } from '../../src/data'
@@ -57,6 +60,20 @@ describe('figure persistence', () => {
     expect(await listFigures(db)).toEqual(STARTER_FIGURES)
   })
 
+  it('does not silently restore figures after a deliberately empty saved library', async () => {
+    const name = uniqueName()
+    const first = new SalsaDatabase(name)
+    openDatabases.push(first)
+    await initializeDatabase(first)
+    await first.figures.clear()
+    first.close()
+
+    const second = new SalsaDatabase(name)
+    openDatabases.push(second)
+    await initializeDatabase(second)
+    expect(await listFigures(second)).toEqual([])
+  })
+
   it('survives database close, reopen, and application reinitialization', async () => {
     const name = uniqueName()
     const first = new SalsaDatabase(name)
@@ -91,6 +108,21 @@ describe('figure persistence', () => {
       durationMs: 300_000,
       rhythmPattern: 'salsa-two-three',
     })
+  })
+
+  it('coalesces offline changes into the latest library and settings snapshots', async () => {
+    const db = createDatabase()
+    await initializeDatabase(db)
+    const original = await listFigures(db)
+    await enqueueLibrarySync(original, db)
+    await enqueueLibrarySync(original.slice(0, 2), db)
+    await enqueueSettingsSync(DEFAULT_PREFERENCES, db)
+    await enqueueSettingsSync({ ...DEFAULT_PREFERENCES, bpm: 210 }, db)
+
+    const operations = await listSyncOperations(db)
+    expect(operations).toHaveLength(2)
+    expect(operations.find((operation) => operation.type === 'library-replace')?.payload).toHaveLength(2)
+    expect(operations.find((operation) => operation.type === 'settings-replace')?.payload).toMatchObject({ bpm: 210 })
   })
 })
 

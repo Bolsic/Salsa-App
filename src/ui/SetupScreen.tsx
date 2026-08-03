@@ -14,11 +14,13 @@ interface SetupScreenProps {
   selectedCount: number
   totalCount: number
   canInstall: boolean
+  accountLabel: string
   onBpmChange: (bpm: number) => void
   onDurationChange: (duration: number | null) => void
   onRhythmChange: (pattern: RhythmPattern) => void
   onOpenLibrary: () => void
   onOpenAcknowledgements: () => void
+  onOpenAccount: () => void
   onInstall: () => void
   onStart: () => void
 }
@@ -103,6 +105,7 @@ export function SetupScreen(props: SetupScreenProps) {
       {props.selectedCount === 0 && <p className="field-message">Select at least one figure before starting.</p>}
 
       <footer className="setup-footer">
+        <button className="text-button" type="button" onClick={props.onOpenAccount}>{props.accountLabel}</button>
         {props.canInstall && <button className="text-button" type="button" onClick={props.onInstall}>Install app</button>}
         <button className="text-button" type="button" onClick={props.onOpenAcknowledgements}>Acknowledgements</button>
       </footer>

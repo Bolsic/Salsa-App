@@ -21,6 +21,10 @@ interface SettingRecord {
   value: SessionPreferences
 }
 
+export type SyncOperation =
+  | { id: string; type: 'library-replace'; payload: Figure[]; createdAt: number }
+  | { id: string; type: 'settings-replace'; payload: SessionPreferences; createdAt: number }
+
 export const DEFAULT_PREFERENCES: SessionPreferences = {
   bpm: 180,
   durationMs: 10 * 60 * 1_000,
@@ -39,6 +43,7 @@ export const STARTER_FIGURES: readonly Figure[] = [
 export class SalsaDatabase extends Dexie {
   figures!: Table<FigureRecord, string>
   settings!: Table<SettingRecord, string>
+  syncOperations!: Table<SyncOperation, string>
 
   constructor(name = 'salsa-practice-caller') {
     super(name)
@@ -59,6 +64,11 @@ export class SalsaDatabase extends Dexie {
         })
       }
     })
+    this.version(3).stores({
+      figures: 'id, sortOrder, selected',
+      settings: 'key',
+      syncOperations: 'id, type, createdAt',
+    })
   }
 }
 
@@ -66,10 +76,11 @@ export const database = new SalsaDatabase()
 
 export async function initializeDatabase(db: SalsaDatabase = database): Promise<void> {
   await db.transaction('rw', db.figures, db.settings, async () => {
-    if ((await db.figures.count()) === 0) {
+    const hasSettings = Boolean(await db.settings.get('session'))
+    if (!hasSettings && (await db.figures.count()) === 0) {
       await db.figures.bulkPut(recordsFor(STARTER_FIGURES))
     }
-    if (!(await db.settings.get('session'))) {
+    if (!hasSettings) {
       await db.settings.put({ key: 'session', value: DEFAULT_PREFERENCES })
     }
   })
@@ -115,6 +126,14 @@ export async function restoreStarterFigures(db: SalsaDatabase = database): Promi
   })
 }
 
+export async function replaceFigureLibrary(figures: readonly Figure[], db: SalsaDatabase = database): Promise<void> {
+  for (const figure of figures) validateFigure(figure)
+  await db.transaction('rw', db.figures, async () => {
+    await db.figures.clear()
+    if (figures.length > 0) await db.figures.bulkPut(recordsFor(figures))
+  })
+}
+
 export async function getPreferences(db: SalsaDatabase = database): Promise<SessionPreferences> {
   const stored = (await db.settings.get('session'))?.value as LegacySessionPreferences | undefined
   return sanitizePreferences(stored)
@@ -127,6 +146,36 @@ export async function savePreferences(
   const value = sanitizePreferences(preferences)
   await db.settings.put({ key: 'session', value })
   return value
+}
+
+export async function enqueueLibrarySync(figures: readonly Figure[], db: SalsaDatabase): Promise<void> {
+  await enqueueLatest({ type: 'library-replace', payload: figures.map((figure) => ({ ...figure })) }, db)
+}
+
+export async function enqueueSettingsSync(preferences: SessionPreferences, db: SalsaDatabase): Promise<void> {
+  await enqueueLatest({ type: 'settings-replace', payload: { ...preferences } }, db)
+}
+
+export async function listSyncOperations(db: SalsaDatabase): Promise<SyncOperation[]> {
+  return db.syncOperations.orderBy('createdAt').toArray()
+}
+
+export async function deleteSyncOperation(id: string, db: SalsaDatabase): Promise<void> {
+  await db.syncOperations.delete(id)
+}
+
+async function enqueueLatest(
+  operation: Pick<SyncOperation, 'type' | 'payload'>,
+  db: SalsaDatabase,
+): Promise<void> {
+  await db.transaction('rw', db.syncOperations, async () => {
+    await db.syncOperations.where('type').equals(operation.type).delete()
+    await db.syncOperations.add({
+      ...operation,
+      id: createId(),
+      createdAt: Date.now(),
+    } as SyncOperation)
+  })
 }
 
 function recordsFor(figures: readonly Figure[]): FigureRecord[] {

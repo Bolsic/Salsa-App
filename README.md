@@ -10,7 +10,8 @@ counts 4 and 5 of the preceding basic eight-count.
 - Mobile-first React and TypeScript progressive web app
 - Adjustable 80–240 BPM salsa or accented metronome rhythm scheduled on one Web Audio timeline
 - Four-beat count-in and random 1–3 eight-count basic gaps
-- Editable, local-only figure library with six starter figures
+- Editable figure library with six starter figures and offline local storage
+- Optional email/password accounts for cloud backup and cross-device synchronization
 - 5, 10, 15, and 30-minute or open-ended sessions
 - Pause on backgrounding, screen lock, or unexpected audio interruption
 - Installable from an HTTPS site and usable offline after the first visit
@@ -26,6 +27,10 @@ npm run dev
 
 The development server prints a local URL. Audio begins only after pressing
 **Start practice**, as required by mobile browser autoplay rules.
+
+Accounts are optional. With no environment file the app runs in guest mode and
+stores everything in IndexedDB. To enable accounts locally, copy `.env.example`
+to `.env` and fill in the Supabase project URL and publishable key.
 
 Useful checks:
 
@@ -54,6 +59,27 @@ Pushes to `main` run the test suite and deploy `dist` through GitHub Pages. In
 the repository settings, set **Pages > Source** to **GitHub Actions**. The Vite
 production build uses `/Salsa-App/` as its base path.
 
+### Account backend
+
+1. Create a Supabase project and run
+   `supabase/migrations/20260803110000_accounts_and_sync.sql` in its SQL Editor
+   (or apply it with the Supabase CLI).
+2. Keep email/password authentication and email confirmation enabled. Set the
+   Auth Site URL to `https://bolsic.github.io/Salsa-App/` and add that URL plus
+   its `?reset-password=1` form to the allowed redirect URLs.
+3. Add GitHub repository variables named `VITE_SUPABASE_URL` and
+   `VITE_SUPABASE_PUBLISHABLE_KEY`. The Pages workflow injects them at build time.
+
+The publishable key is designed for browser use; access is enforced by the SQL
+row-level-security policies. Never put a Supabase secret or service-role key in
+the repository, GitHub variables, or frontend environment files.
+
+Guests retain a separate local library and can use every practice feature. On
+first registration, guest figures and settings become the initial account data.
+Signed-in users have an isolated per-account offline cache; changes are queued
+while offline and synchronized after reconnecting. Signing out returns to the
+unchanged guest library.
+
 Android Chrome can show the app's **Install app** action. On iPhone, open the
 site in Safari, choose **Share**, then **Add to Home Screen**. The first visit
 requires a connection so the service worker can cache the application and its
@@ -69,7 +95,8 @@ acceptance target.
 - `src/core`: browser-independent models, deterministic scheduler, and timing math
 - `src/audio`: Web Audio sample mixer and audio-clock-driven session controller
 - `src/data`: versioned IndexedDB persistence through Dexie
-- `src/ui`: responsive setup, library, player, and acknowledgements views
+- `src/auth`: optional Supabase authentication and offline synchronization
+- `src/ui`: responsive setup, account, library, player, and acknowledgements views
 
 The scheduler accepts injected clock and random-source interfaces. Future song
 playback and spoken calls can be added behind `RhythmOutput` and

@@ -123,6 +123,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); min-height: 32px
 .icon-button { display: grid; place-items: center; width: 44px; height: 44px; font-size: 1.7rem; }
 .setup-footer { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .field-message { margin: 9px 2px 0; color: var(--danger); font-size: .9rem; }
+.success-message { margin: 10px 0; color: var(--secondary); font-size: .9rem; }
+.full-width { width: 100%; margin-bottom: 12px; }
 
 .top-bar { display: grid; grid-template-columns: 48px 1fr auto; align-items: center; min-height: 54px; margin: -8px -8px 16px; }
 .top-bar h1 { margin: 0; font-size: 1.35rem; text-align: center; }
@@ -160,6 +162,20 @@ input[type="range"] { width: 100%; accent-color: var(--accent); min-height: 32px
 .prose-card { line-height: 1.6; }
 .prose-card p { color: var(--muted); }
 .prose-card a { display: block; width: fit-content; margin-top: 10px; font-weight: 700; }
+.auth-card h2, .account-profile h2 { margin-bottom: 8px; color: var(--text); font-size: 1.55rem; letter-spacing: -.02em; text-transform: none; }
+.auth-description, .account-profile p { color: var(--muted); line-height: 1.5; }
+.auth-card form label { display: grid; gap: 7px; margin: 16px 0; color: var(--muted); font-size: .88rem; font-weight: 700; }
+.auth-card input { width: 100%; min-height: 50px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px; color: var(--text); background: #121310; }
+.auth-links { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 14px; }
+.input-help { margin: -9px 0 14px; color: var(--muted); font-size: .8rem; }
+.account-avatar { display: grid; place-items: center; width: 62px; height: 62px; margin-bottom: 16px; border-radius: 20px; color: var(--accent-ink); background: var(--accent); font-size: 1.65rem; font-weight: 900; }
+.account-profile { overflow-wrap: anywhere; }
+.sync-indicator { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 12px; margin-top: 18px; border: 1px solid var(--line); border-radius: 13px; color: var(--muted); background: #131411; font-size: .86rem; }
+.sync-indicator > span { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.sync-indicator.synced > span { background: var(--secondary); }
+.sync-indicator.syncing > span { background: var(--accent); box-shadow: 0 0 0 4px rgb(244 201 93 / .14); }
+.sync-indicator.offline > span, .sync-indicator.error > span { background: var(--danger); }
+.sync-indicator small { grid-column: 2; color: var(--danger); }
 .loading-screen { display: grid; place-content: center; justify-items: center; color: var(--muted); }
 .loader { width: 40px; height: 40px; margin-bottom: 20px; border: 4px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 

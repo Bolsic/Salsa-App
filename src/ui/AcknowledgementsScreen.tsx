@@ -18,9 +18,8 @@ export function AcknowledgementsScreen({ onBack }: { onBack: () => void }) {
       </section>
       <section className="setting-card prose-card">
         <h2>Open-source software</h2>
-        <p>This application is built with React, TypeScript, Vite, Dexie, and Workbox.</p>
+        <p>This application is built with React, TypeScript, Vite, Dexie, Supabase JS, and Workbox.</p>
       </section>
     </main>
   )
 }
-

@@ -1,0 +1,374 @@
+import { useState } from 'react'
+import type { Figure, FigurePreset } from '../core'
+
+interface Props {
+  figures: Figure[]
+  presets: FigurePreset[]
+  activePresetId: string | null
+  onDone: () => void
+  onToggle: (figure: Figure, selected: boolean) => void
+  onSaveFigure: (id: string | null, name: string, duration: number) => Promise<boolean>
+  onDeleteFigure: (figure: Figure) => void
+  onRestore: () => void
+  onApplyPreset: (preset: FigurePreset) => void
+  onSavePreset: (id: string | null, name: string, figureIds: string[]) => Promise<boolean>
+  onDeletePreset: (preset: FigurePreset) => void
+}
+
+export function ChooseFiguresScreen(props: Props) {
+  const [figureEditor, setFigureEditor] = useState<Figure | 'new' | null>(null)
+  const [deletingFigure, setDeletingFigure] = useState<Figure | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const [presetsOpen, setPresetsOpen] = useState(false)
+  const [presetEditor, setPresetEditor] = useState<FigurePreset | 'new' | null>(null)
+  const [deletingPreset, setDeletingPreset] = useState<FigurePreset | null>(null)
+  const chosen = props.figures.filter((figure) => figure.selected)
+  const unchosen = props.figures.filter((figure) => !figure.selected)
+
+  return (
+    <main className="screen chooser-screen">
+      <header className="top-bar chooser-top-bar">
+        <button className="text-button chooser-header-action" type="button" onClick={() => setPresetsOpen(true)}>Presets</button>
+        <h1>Choose figures</h1>
+        <button className="text-button chooser-header-action" type="button" onClick={props.onDone}>Done</button>
+      </header>
+      <p className="intro">Tap a figure to move it between Chosen and Unchosen. Presets remain unchanged until you edit them.</p>
+
+      <FigureSection
+        title="Chosen"
+        figures={chosen}
+        emptyMessage="No figures chosen. Choose at least one before starting practice."
+        onToggle={(figure) => props.onToggle(figure, false)}
+        onEdit={setFigureEditor}
+      />
+      <FigureSection
+        title="Unchosen"
+        figures={unchosen}
+        emptyMessage="Every figure is currently chosen."
+        onToggle={(figure) => props.onToggle(figure, true)}
+        onEdit={setFigureEditor}
+      />
+
+      <div className="chooser-tools">
+        <button className="secondary-button" type="button" onClick={() => setRestoring(true)}>Restore starter figures</button>
+      </div>
+      <button className="floating-button" type="button" onClick={() => setFigureEditor('new')} aria-label="Add figure">+</button>
+
+      {figureEditor && (
+        <FigureEditor
+          figure={figureEditor === 'new' ? null : figureEditor}
+          onDismiss={() => setFigureEditor(null)}
+          onDelete={figureEditor === 'new' ? undefined : () => {
+            setDeletingFigure(figureEditor)
+            setFigureEditor(null)
+          }}
+          onSave={async (name, duration) => {
+            if (await props.onSaveFigure(figureEditor === 'new' ? null : figureEditor.id, name, duration)) setFigureEditor(null)
+          }}
+        />
+      )}
+
+      {presetsOpen && (
+        <PresetDialog
+          presets={props.presets}
+          activePresetId={props.activePresetId}
+          onClose={() => setPresetsOpen(false)}
+          onApply={(preset) => {
+            props.onApplyPreset(preset)
+            setPresetsOpen(false)
+          }}
+          onCreate={() => { setPresetsOpen(false); setPresetEditor('new') }}
+          onEdit={(preset) => { setPresetsOpen(false); setPresetEditor(preset) }}
+          onDelete={(preset) => { setPresetsOpen(false); setDeletingPreset(preset) }}
+        />
+      )}
+
+      {presetEditor && (
+        <PresetEditor
+          preset={presetEditor === 'new' ? null : presetEditor}
+          figures={props.figures}
+          presets={props.presets}
+          initialFigureIds={presetEditor === 'new' ? chosen.map((figure) => figure.id) : presetEditor.figureIds}
+          onDismiss={() => setPresetEditor(null)}
+          onSave={async (name, figureIds) => {
+            if (await props.onSavePreset(presetEditor === 'new' ? null : presetEditor.id, name, figureIds)) setPresetEditor(null)
+          }}
+        />
+      )}
+
+      {deletingFigure && (
+        <ConfirmDialog
+          title={`Delete ${deletingFigure.name}?`}
+          description={figureDeleteDescription(deletingFigure, props.presets)}
+          confirmLabel="Delete"
+          destructive
+          onCancel={() => setDeletingFigure(null)}
+          onConfirm={() => {
+            props.onDeleteFigure(deletingFigure)
+            setDeletingFigure(null)
+          }}
+        />
+      )}
+
+      {deletingPreset && (
+        <ConfirmDialog
+          title={`Delete ${deletingPreset.name}?`}
+          description="The current chosen figures will stay unchanged. This preset cannot be recovered."
+          confirmLabel="Delete"
+          destructive
+          onCancel={() => setDeletingPreset(null)}
+          onConfirm={() => {
+            props.onDeletePreset(deletingPreset)
+            setDeletingPreset(null)
+          }}
+        />
+      )}
+
+      {restoring && (
+        <ConfirmDialog
+          title="Restore starter figures?"
+          description={restoreDescription(props.figures, props.presets)}
+          confirmLabel="Restore"
+          onCancel={() => setRestoring(false)}
+          onConfirm={() => {
+            props.onRestore()
+            setRestoring(false)
+          }}
+        />
+      )}
+    </main>
+  )
+}
+
+function FigureSection({
+  title,
+  figures,
+  emptyMessage,
+  onToggle,
+  onEdit,
+}: {
+  title: string
+  figures: Figure[]
+  emptyMessage: string
+  onToggle: (figure: Figure) => void
+  onEdit: (figure: Figure) => void
+}) {
+  return (
+    <section className={`figure-section ${title.toLowerCase()}`} aria-labelledby={`${title.toLowerCase()}-figures-heading`}>
+      <div className="section-heading">
+        <h2 id={`${title.toLowerCase()}-figures-heading`}>{title}</h2>
+        <span>{figures.length}</span>
+      </div>
+      {figures.length === 0 ? <p className="empty-state">{emptyMessage}</p> : (
+        <div className="figure-list">
+          {figures.map((figure) => (
+            <article className="figure-card" key={figure.id}>
+              <button
+                className="figure-main figure-toggle"
+                type="button"
+                onClick={() => onToggle(figure)}
+                aria-label={`${title === 'Chosen' ? 'Unchoose' : 'Choose'} ${figure.name}`}
+              >
+                <strong>{figure.name}</strong>
+                <span>{figure.durationEightCounts} eight-count{figure.durationEightCounts === 1 ? '' : 's'}</span>
+              </button>
+              <button className="text-button figure-edit" type="button" onClick={() => onEdit(figure)} aria-label={`Edit ${figure.name}`}>Edit</button>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function PresetDialog({
+  presets,
+  activePresetId,
+  onClose,
+  onApply,
+  onCreate,
+  onEdit,
+  onDelete,
+}: {
+  presets: FigurePreset[]
+  activePresetId: string | null
+  onClose: () => void
+  onApply: (preset: FigurePreset) => void
+  onCreate: () => void
+  onEdit: (preset: FigurePreset) => void
+  onDelete: (preset: FigurePreset) => void
+}) {
+  return (
+    <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="dialog preset-dialog" role="dialog" aria-modal="true" aria-labelledby="presets-title">
+        <div className="dialog-heading">
+          <h2 id="presets-title">Presets</h2>
+          <button className="icon-button" type="button" onClick={onClose} aria-label="Close presets">×</button>
+        </div>
+        <p className="dialog-intro">Choose a saved figure list or create one from your current choice.</p>
+        <div className="preset-list">
+          {presets.map((preset) => (
+            <article className={`preset-row ${preset.id === activePresetId ? 'active' : ''}`} key={preset.id}>
+              <button className="preset-apply" type="button" onClick={() => onApply(preset)} aria-label={`Apply preset ${preset.name}`}>
+                <strong>{preset.name}</strong>
+                <span>{preset.figureIds.length} figure{preset.figureIds.length === 1 ? '' : 's'}{preset.id === activePresetId ? ' · Active' : ''}</span>
+              </button>
+              <button className="text-button" type="button" onClick={() => onEdit(preset)} aria-label={`Edit preset ${preset.name}`}>Edit</button>
+              <button className="danger-text" type="button" onClick={() => onDelete(preset)} aria-label={`Delete preset ${preset.name}`}>Delete</button>
+            </article>
+          ))}
+        </div>
+        <button className="primary-button full-width preset-create" type="button" onClick={onCreate}>Create preset</button>
+      </section>
+    </div>
+  )
+}
+
+function PresetEditor({
+  preset,
+  figures,
+  presets,
+  initialFigureIds,
+  onDismiss,
+  onSave,
+}: {
+  preset: FigurePreset | null
+  figures: Figure[]
+  presets: FigurePreset[]
+  initialFigureIds: string[]
+  onDismiss: () => void
+  onSave: (name: string, figureIds: string[]) => void
+}) {
+  const [name, setName] = useState(preset?.name ?? '')
+  const [figureIds, setFigureIds] = useState(() => new Set(initialFigureIds))
+  const normalizedName = name.trim().toLowerCase()
+  const duplicateName = presets.some((candidate) => candidate.id !== preset?.id && candidate.name.trim().toLowerCase() === normalizedName)
+  const validName = name.trim().length > 0 && name.trim().length <= 80 && !duplicateName
+  const valid = validName && figureIds.size > 0
+
+  return (
+    <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss() }}>
+      <section className="dialog preset-editor" role="dialog" aria-modal="true" aria-labelledby="preset-editor-title">
+        <h2 id="preset-editor-title">{preset ? 'Edit preset' : 'Create preset'}</h2>
+        <label>
+          Preset name
+          <input autoFocus value={name} maxLength={80} onChange={(event) => setName(event.target.value)} />
+        </label>
+        {duplicateName && <p className="field-message">Preset names must be unique.</p>}
+        <fieldset className="preset-members">
+          <legend>Figures</legend>
+          {figures.map((figure) => (
+            <label className="preset-member" key={figure.id}>
+              <input
+                type="checkbox"
+                checked={figureIds.has(figure.id)}
+                onChange={(event) => {
+                  const next = new Set(figureIds)
+                  if (event.target.checked) next.add(figure.id)
+                  else next.delete(figure.id)
+                  setFigureIds(next)
+                }}
+              />
+              <span>{figure.name}</span>
+            </label>
+          ))}
+        </fieldset>
+        {figureIds.size === 0 && <p className="field-message">Choose at least one figure.</p>}
+        <div className="dialog-actions">
+          <button className="text-button" type="button" onClick={onDismiss}>Cancel</button>
+          <button
+            className="primary-button"
+            type="button"
+            disabled={!valid}
+            onClick={() => onSave(name.trim(), figures.filter((figure) => figureIds.has(figure.id)).map((figure) => figure.id))}
+          >
+            Save
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function FigureEditor({
+  figure,
+  onDismiss,
+  onSave,
+  onDelete,
+}: {
+  figure: Figure | null
+  onDismiss: () => void
+  onSave: (name: string, duration: number) => void
+  onDelete?: () => void
+}) {
+  const [name, setName] = useState(figure?.name ?? '')
+  const [duration, setDuration] = useState(String(figure?.durationEightCounts ?? 1))
+  const parsedDuration = Number(duration)
+  const valid = name.trim().length > 0 && Number.isInteger(parsedDuration) && parsedDuration >= 1 && parsedDuration <= 16
+
+  return (
+    <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss() }}>
+      <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="figure-editor-title">
+        <h2 id="figure-editor-title">{figure ? 'Edit figure' : 'Add figure'}</h2>
+        <label>
+          Figure name
+          <input autoFocus value={name} maxLength={80} onChange={(event) => setName(event.target.value)} />
+        </label>
+        <label>
+          Number of eight-counts (1–16)
+          <input type="number" inputMode="numeric" min="1" max="16" value={duration} onChange={(event) => setDuration(event.target.value)} />
+        </label>
+        {!valid && <p className="field-message">Enter a name and a duration from 1 to 16.</p>}
+        <div className="dialog-actions split-actions">
+          {onDelete && <button className="danger-text" type="button" onClick={onDelete}>Delete</button>}
+          <span />
+          <button className="text-button" type="button" onClick={onDismiss}>Cancel</button>
+          <button className="primary-button" type="button" disabled={!valid} onClick={() => onSave(name.trim(), parsedDuration)}>Save</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function ConfirmDialog({
+  title,
+  description,
+  confirmLabel,
+  destructive = false,
+  onCancel,
+  onConfirm,
+}: {
+  title: string
+  description: string
+  confirmLabel: string
+  destructive?: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <div className="dialog-backdrop">
+      <section className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-description">
+        <h2 id="confirm-title">{title}</h2>
+        <p id="confirm-description">{description}</p>
+        <div className="dialog-actions">
+          <button className="text-button" type="button" onClick={onCancel}>Cancel</button>
+          <button className={destructive ? 'danger-button' : 'primary-button'} type="button" onClick={onConfirm}>{confirmLabel}</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function figureDeleteDescription(figure: Figure, presets: FigurePreset[]): string {
+  const affected = presets.filter((preset) => preset.figureIds.includes(figure.id))
+  if (affected.length === 0) return 'This permanently removes the figure from your library.'
+  const empty = affected.filter((preset) => preset.figureIds.length === 1).length
+  return `This also removes the figure from ${affected.length} preset${affected.length === 1 ? '' : 's'}${empty > 0 ? ` and deletes ${empty} preset${empty === 1 ? '' : 's'} left empty` : ''}.`
+}
+
+function restoreDescription(figures: Figure[], presets: FigurePreset[]): string {
+  const starterIds = new Set(['starter-guapea', 'starter-dile-que-no', 'starter-enchufla', 'starter-vacilala', 'starter-exhibela', 'starter-enchufla-doble'])
+  const removedIds = new Set(figures.filter((figure) => !starterIds.has(figure.id)).map((figure) => figure.id))
+  const affected = presets.filter((preset) => preset.figureIds.some((id) => removedIds.has(id))).length
+  return `This replaces the library with the six starter figures${affected > 0 ? ` and prunes removed figures from ${affected} preset${affected === 1 ? '' : 's'}` : ''}. Presets left empty will be deleted.`
+}

@@ -13,25 +13,32 @@ import {
   updatePassword,
   type SyncStatus,
 } from './auth'
-import type { Figure, PracticeConfig, PracticeSnapshot, RhythmPattern } from './core'
+import type { Figure, FigurePreset, PracticeConfig, PracticeSnapshot, RhythmPattern } from './core'
 import {
   DEFAULT_PREFERENCES,
+  DEFAULT_SELECTION_STATE,
+  applyPreset,
   database,
   deleteFigure,
+  deletePreset,
+  getPracticeData,
   getPreferences,
   initializeDatabase,
-  listFigures,
   restoreStarterFigures,
   saveFigure,
+  savePreset,
   savePreferences,
   SalsaDatabase,
+  setFigureSelected,
+  type FigureSelectionState,
+  type PracticeDataSnapshot,
   type SessionPreferences,
 } from './data'
 import { releasePracticeWakeLock, requestPracticeWakeLock } from './platform/wakeLock'
 import { updateServiceWorker } from './pwa'
-import { AccountScreen, AcknowledgementsScreen, FigureLibraryScreen, PracticeScreen, SetupScreen } from './ui'
+import { AccountScreen, AcknowledgementsScreen, ChooseFiguresScreen, PracticeScreen, SetupScreen } from './ui'
 
-type Screen = 'setup' | 'library' | 'practice' | 'acknowledgements' | 'account'
+type Screen = 'setup' | 'chooser' | 'practice' | 'acknowledgements' | 'account'
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>
@@ -41,6 +48,8 @@ interface BeforeInstallPromptEvent extends Event {
 export default function App() {
   const [screen, setScreen] = useState<Screen>('setup')
   const [figures, setFigures] = useState<Figure[]>([])
+  const [presets, setPresets] = useState<FigurePreset[]>([])
+  const [selection, setSelection] = useState<FigureSelectionState>(DEFAULT_SELECTION_STATE)
   const [preferences, setPreferences] = useState<SessionPreferences>(DEFAULT_PREFERENCES)
   const [snapshot, setSnapshot] = useState<PracticeSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
@@ -58,15 +67,21 @@ export default function App() {
   const activeSync = useRef<CloudSyncService | null>(null)
 
   const selectedCount = useMemo(() => figures.filter((figure) => figure.selected).length, [figures])
+  const activePresetName = useMemo(
+    () => presets.find((preset) => preset.id === selection.activePresetId)?.name ?? null,
+    [presets, selection.activePresetId],
+  )
   const userId = user?.id ?? null
 
   const reportError = useCallback((error: unknown) => {
     setMessage(error instanceof Error ? error.message : 'Something went wrong. Please try again.')
   }, [])
 
-  const refreshFigures = useCallback(async (db = activeDatabase.current) => {
-    const next = await listFigures(db)
-    setFigures(next)
+  const refreshPracticeData = useCallback(async (db = activeDatabase.current) => {
+    const next = await getPracticeData(db)
+    setFigures(next.figures)
+    setPresets(next.presets)
+    setSelection(next.selection)
     return next
   }, [])
 
@@ -127,9 +142,11 @@ export default function App() {
             // The account's isolated local cache remains usable when cloud sync fails.
           }
         }
-        const [storedFigures, storedPreferences] = await Promise.all([listFigures(db), getPreferences(db)])
+        const [storedPracticeData, storedPreferences] = await Promise.all([getPracticeData(db), getPreferences(db)])
         if (!cancelled) {
-          setFigures(storedFigures)
+          setFigures(storedPracticeData.figures)
+          setPresets(storedPracticeData.presets)
+          setSelection(storedPracticeData.selection)
           setPreferences(storedPreferences)
         }
       } catch (error) {
@@ -196,8 +213,10 @@ export default function App() {
       const db = activeDatabase.current
       if (!sync) return
       void sync.refreshFromCloud().then(async () => {
-        const [nextFigures, nextPreferences] = await Promise.all([listFigures(db), getPreferences(db)])
-        setFigures(nextFigures)
+        const [nextPracticeData, nextPreferences] = await Promise.all([getPracticeData(db), getPreferences(db)])
+        setFigures(nextPracticeData.figures)
+        setPresets(nextPracticeData.presets)
+        setSelection(nextPracticeData.selection)
         setPreferences(nextPreferences)
       }).catch(reportError)
     }
@@ -290,6 +309,12 @@ export default function App() {
     setScreen('setup')
   }
 
+  const refreshAndSyncPracticeData = async (db = activeDatabase.current): Promise<PracticeDataSnapshot> => {
+    const next = await refreshPracticeData(db)
+    await activeSync.current?.queuePracticeData(next)
+    return next
+  }
+
   const persistFigure = async (id: string | null, name: string, durationEightCounts: number): Promise<boolean> => {
     try {
       const db = activeDatabase.current
@@ -301,8 +326,21 @@ export default function App() {
         selected: existing?.selected,
         frequency: existing?.frequency,
       }, db)
-      const next = await refreshFigures(db)
-      await activeSync.current?.queueLibrary(next)
+      await refreshAndSyncPracticeData(db)
+      return true
+    } catch (error) {
+      reportError(error)
+      return false
+    }
+  }
+
+  const persistPreset = async (id: string | null, name: string, figureIds: string[]): Promise<boolean> => {
+    try {
+      const db = activeDatabase.current
+      const wasActive = id !== null && selection.activePresetId === id
+      const preset = await savePreset({ id: id ?? undefined, name, figureIds }, db)
+      if (wasActive) await applyPreset(preset.id, db)
+      await refreshAndSyncPracticeData(db)
       return true
     } catch (error) {
       reportError(error)
@@ -321,12 +359,13 @@ export default function App() {
           preferences={preferences}
           selectedCount={selectedCount}
           totalCount={figures.length}
+          activePresetName={activePresetName}
           canInstall={installPrompt !== null}
           accountLabel={user?.email ? 'Account' : 'Sign in (optional)'}
           onBpmChange={(bpm) => updatePreferences({ ...preferences, bpm })}
           onDurationChange={(durationMs) => updatePreferences({ ...preferences, durationMs })}
           onRhythmChange={(rhythmPattern: RhythmPattern) => updatePreferences({ ...preferences, rhythmPattern })}
-          onOpenLibrary={() => setScreen('library')}
+          onOpenChooser={() => setScreen('chooser')}
           onOpenAcknowledgements={() => setScreen('acknowledgements')}
           onOpenAccount={() => setScreen('account')}
           onInstall={() => {
@@ -336,25 +375,35 @@ export default function App() {
         />
       )}
 
-      {screen === 'library' && (
-        <FigureLibraryScreen
+      {screen === 'chooser' && (
+        <ChooseFiguresScreen
           figures={figures}
-          onBack={() => setScreen('setup')}
+          presets={presets}
+          activePresetId={selection.activePresetId}
+          onDone={() => setScreen('setup')}
           onToggle={(figure, selected) => {
             const db = activeDatabase.current
-            void saveFigure({ ...figure, selected }, db)
-              .then(() => refreshFigures(db))
-              .then((next) => activeSync.current?.queueLibrary(next))
+            void setFigureSelected(figure.id, selected, db)
+              .then(() => refreshAndSyncPracticeData(db))
               .catch(reportError)
           }}
-          onSave={persistFigure}
-          onDelete={(figure) => {
+          onSaveFigure={persistFigure}
+          onDeleteFigure={(figure) => {
             const db = activeDatabase.current
-            void deleteFigure(figure.id, db).then(() => refreshFigures(db)).then((next) => activeSync.current?.queueLibrary(next)).catch(reportError)
+            void deleteFigure(figure.id, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
           }}
           onRestore={() => {
             const db = activeDatabase.current
-            void restoreStarterFigures(db).then(() => refreshFigures(db)).then((next) => activeSync.current?.queueLibrary(next)).catch(reportError)
+            void restoreStarterFigures(db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
+          }}
+          onApplyPreset={(preset) => {
+            const db = activeDatabase.current
+            void applyPreset(preset.id, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
+          }}
+          onSavePreset={persistPreset}
+          onDeletePreset={(preset) => {
+            const db = activeDatabase.current
+            void deletePreset(preset.id, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
           }}
         />
       )}
@@ -394,8 +443,10 @@ export default function App() {
             if (!sync) return
             await sync.refreshFromCloud()
             const db = activeDatabase.current
-            const [nextFigures, nextPreferences] = await Promise.all([listFigures(db), getPreferences(db)])
-            setFigures(nextFigures)
+            const [nextPracticeData, nextPreferences] = await Promise.all([getPracticeData(db), getPreferences(db)])
+            setFigures(nextPracticeData.figures)
+            setPresets(nextPracticeData.presets)
+            setSelection(nextPracticeData.selection)
             setPreferences(nextPreferences)
           }}
         />

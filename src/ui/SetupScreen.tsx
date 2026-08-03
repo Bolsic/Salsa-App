@@ -13,12 +13,13 @@ interface SetupScreenProps {
   preferences: SessionPreferences
   selectedCount: number
   totalCount: number
+  activePresetName: string | null
   canInstall: boolean
   accountLabel: string
   onBpmChange: (bpm: number) => void
   onDurationChange: (duration: number | null) => void
   onRhythmChange: (pattern: RhythmPattern) => void
-  onOpenLibrary: () => void
+  onOpenChooser: () => void
   onOpenAcknowledgements: () => void
   onOpenAccount: () => void
   onInstall: () => void
@@ -95,8 +96,9 @@ export function SetupScreen(props: SetupScreenProps) {
         <div>
           <h2 id="figures-heading">Figures</h2>
           <p><strong>{props.selectedCount}</strong> of {props.totalCount} selected</p>
+          {props.activePresetName && <p className="active-preset-name">Preset: {props.activePresetName}</p>}
         </div>
-        <button className="text-button" type="button" onClick={props.onOpenLibrary}>Manage</button>
+        <button className="text-button" type="button" onClick={props.onOpenChooser}>Choose figures</button>
       </section>
 
       <button className="primary-button start-button" type="button" onClick={props.onStart} disabled={props.selectedCount === 0}>

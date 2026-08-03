@@ -12,6 +12,12 @@ export interface Figure {
   frequency: FrequencyLevel
 }
 
+export interface FigurePreset {
+  id: string
+  name: string
+  figureIds: string[]
+}
+
 export interface PracticeConfig {
   bpm: number
   sessionDurationMs: number | null

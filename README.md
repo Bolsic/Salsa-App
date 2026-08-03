@@ -10,7 +10,7 @@ counts 4 and 5 of the preceding basic eight-count.
 - Mobile-first React and TypeScript progressive web app
 - Adjustable 80–240 BPM salsa or accented metronome rhythm scheduled on one Web Audio timeline
 - Four-beat count-in and random 1–3 eight-count basic gaps
-- Editable figure library with six starter figures and offline local storage
+- Unified figure chooser with editable figures and reusable named presets
 - Optional email/password accounts for cloud backup and cross-device synchronization
 - 5, 10, 15, and 30-minute or open-ended sessions
 - Pause on backgrounding, screen lock, or unexpected audio interruption
@@ -61,9 +61,10 @@ production build uses `/Salsa-App/` as its base path.
 
 ### Account backend
 
-1. Create a Supabase project and run
-   `supabase/migrations/20260803110000_accounts_and_sync.sql` in its SQL Editor
-   (or apply it with the Supabase CLI).
+1. Create a Supabase project and run the files in `supabase/migrations` in
+   timestamp order in its SQL Editor (or apply them with the Supabase CLI).
+   Existing projects must apply `20260803143000_figure_presets.sql` before
+   deploying the preset-enabled frontend.
 2. Keep email/password authentication and email confirmation enabled. Set the
    Auth Site URL to `https://bolsic.github.io/Salsa-App/` and add that URL plus
    its `?reset-password=1` form to the allowed redirect URLs.
@@ -75,7 +76,8 @@ row-level-security policies. Never put a Supabase secret or service-role key in
 the repository, GitHub variables, or frontend environment files.
 
 Guests retain a separate local library and can use every practice feature. On
-first registration, guest figures and settings become the initial account data.
+first registration, guest figures, presets, active selection, and settings
+become the initial account data.
 Signed-in users have an isolated per-account offline cache; changes are queued
 while offline and synchronized after reconnecting. Signing out returns to the
 unchanged guest library.
@@ -96,7 +98,7 @@ acceptance target.
 - `src/audio`: Web Audio sample mixer and audio-clock-driven session controller
 - `src/data`: versioned IndexedDB persistence through Dexie
 - `src/auth`: optional Supabase authentication and offline synchronization
-- `src/ui`: responsive setup, account, library, player, and acknowledgements views
+- `src/ui`: responsive setup, account, figure chooser, player, and acknowledgements views
 
 The scheduler accepts injected clock and random-source interfaces. Future song
 playback and spoken calls can be added behind `RhythmOutput` and

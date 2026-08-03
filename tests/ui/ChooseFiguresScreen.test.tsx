@@ -1,0 +1,86 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import type { Figure, FigurePreset } from '../../src/core'
+import { ChooseFiguresScreen } from '../../src/ui'
+
+const figures: Figure[] = [
+  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal' },
+  { id: 'two', name: 'Vacílala', durationEightCounts: 2, selected: false, frequency: 'normal' },
+]
+const presets: FigurePreset[] = [
+  { id: 'all', name: 'All figures', figureIds: ['one', 'two'] },
+]
+
+describe('ChooseFiguresScreen', () => {
+  it('separates chosen figures, toggles them, and returns with Done', async () => {
+    const user = userEvent.setup()
+    const onToggle = vi.fn()
+    const onDone = vi.fn()
+    renderChooser({ onToggle, onDone })
+
+    expect(within(screen.getByRole('region', { name: 'Chosen' })).getByText('Enchufla')).toBeVisible()
+    expect(within(screen.getByRole('region', { name: 'Unchosen' })).getByText('Vacílala')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Choose Vacílala' }))
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onToggle).toHaveBeenCalledWith(figures[1], true)
+    expect(onDone).toHaveBeenCalledOnce()
+  })
+
+  it('adds a validated figure from the unified chooser', async () => {
+    const user = userEvent.setup()
+    const onSaveFigure = vi.fn(async () => true)
+    renderChooser({ onSaveFigure })
+    await user.click(screen.getByRole('button', { name: 'Add figure' }))
+    await user.type(screen.getByLabelText('Figure name'), 'Setenta')
+    const duration = screen.getByLabelText('Number of eight-counts (1–16)')
+    await user.clear(duration)
+    await user.type(duration, '3')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSaveFigure).toHaveBeenCalledWith(null, 'Setenta', 3)
+  })
+
+  it('applies a preset and closes the popup', async () => {
+    const user = userEvent.setup()
+    const onApplyPreset = vi.fn()
+    renderChooser({ onApplyPreset })
+    await user.click(screen.getByRole('button', { name: 'Presets' }))
+    await user.click(screen.getByRole('button', { name: 'Apply preset All figures' }))
+    expect(onApplyPreset).toHaveBeenCalledWith(presets[0])
+    expect(screen.queryByRole('dialog', { name: 'Presets' })).not.toBeInTheDocument()
+  })
+
+  it('creates a named preset from the current chosen figures and validates duplicate names', async () => {
+    const user = userEvent.setup()
+    const onSavePreset = vi.fn(async () => true)
+    renderChooser({ onSavePreset })
+    await user.click(screen.getByRole('button', { name: 'Presets' }))
+    await user.click(screen.getByRole('button', { name: 'Create preset' }))
+    const name = screen.getByLabelText('Preset name')
+    await user.type(name, 'all FIGURES')
+    expect(screen.getByText('Preset names must be unique.')).toBeVisible()
+    await user.clear(name)
+    await user.type(name, 'My practice')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSavePreset).toHaveBeenCalledWith(null, 'My practice', ['one'])
+  })
+})
+
+function renderChooser(overrides: Partial<React.ComponentProps<typeof ChooseFiguresScreen>> = {}) {
+  render(
+    <ChooseFiguresScreen
+      figures={figures}
+      presets={presets}
+      activePresetId={null}
+      onDone={vi.fn()}
+      onToggle={vi.fn()}
+      onSaveFigure={vi.fn(async () => true)}
+      onDeleteFigure={vi.fn()}
+      onRestore={vi.fn()}
+      onApplyPreset={vi.fn()}
+      onSavePreset={vi.fn(async () => true)}
+      onDeletePreset={vi.fn()}
+      {...overrides}
+    />,
+  )
+}

@@ -1,14 +1,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { Figure, FrequencyLevel, RhythmPattern } from '../core'
+import type { Figure, FigurePreset, FrequencyLevel, RhythmPattern } from '../core'
 import {
   deleteSyncOperation,
-  enqueueLibrarySync,
+  enqueuePracticeDataSync,
   enqueueSettingsSync,
+  getPracticeData,
   getPreferences,
-  listFigures,
   listSyncOperations,
-  replaceFigureLibrary,
+  replacePracticeData,
   savePreferences,
+  type PracticeDataSnapshot,
   type SalsaDatabase,
   type SessionPreferences,
   type SyncOperation,
@@ -29,6 +30,14 @@ interface RemoteSettings {
   bpm: number
   duration_ms: number | null
   rhythm_pattern: string
+  active_preset_id: string | null
+}
+
+interface RemotePreset {
+  id: string
+  name: string
+  figure_ids: string[]
+  sort_order: number
 }
 
 export class CloudSyncService {
@@ -51,25 +60,34 @@ export class CloudSyncService {
     this.onStatus('syncing')
     try {
       await this.flush()
-      const [settingsResult, figuresResult] = await Promise.all([
-        this.client.from('account_settings').select('bpm,duration_ms,rhythm_pattern').eq('user_id', this.userId).maybeSingle(),
+      const [settingsResult, figuresResult, presetsResult] = await Promise.all([
+        this.client.from('account_settings').select('bpm,duration_ms,rhythm_pattern,active_preset_id').eq('user_id', this.userId).maybeSingle(),
         this.client.from('user_figures').select('id,name,duration_eight_counts,selected,frequency,sort_order').eq('user_id', this.userId).order('sort_order'),
+        this.client.from('user_figure_presets').select('id,name,figure_ids,sort_order').eq('user_id', this.userId).order('sort_order'),
       ])
       if (settingsResult.error) throw settingsResult.error
       if (figuresResult.error) throw figuresResult.error
+      if (presetsResult.error) throw presetsResult.error
 
       if (settingsResult.data) {
         const figures = ((figuresResult.data ?? []) as RemoteFigure[]).map(fromRemoteFigure)
-        await replaceFigureLibrary(figures, this.accountDatabase)
-        await savePreferences(fromRemoteSettings(settingsResult.data as RemoteSettings), this.accountDatabase)
+        const presets = ((presetsResult.data ?? []) as RemotePreset[]).map(fromRemotePreset)
+        const settings = settingsResult.data as RemoteSettings
+        await replacePracticeData(figures, presets, { activePresetId: settings.active_preset_id }, this.accountDatabase)
+        await savePreferences(fromRemoteSettings(settings), this.accountDatabase)
       } else {
-        const [guestFigures, guestPreferences] = await Promise.all([
-          listFigures(guestDatabase),
+        const [guestPracticeData, guestPreferences] = await Promise.all([
+          getPracticeData(guestDatabase),
           getPreferences(guestDatabase),
         ])
-        await replaceFigureLibrary(guestFigures, this.accountDatabase)
+        await replacePracticeData(
+          guestPracticeData.figures,
+          guestPracticeData.presets,
+          guestPracticeData.selection,
+          this.accountDatabase,
+        )
         await savePreferences(guestPreferences, this.accountDatabase)
-        await enqueueLibrarySync(guestFigures, this.accountDatabase)
+        await enqueuePracticeDataSync(guestPracticeData, this.accountDatabase)
         await enqueueSettingsSync(guestPreferences, this.accountDatabase)
         await this.flush()
       }
@@ -81,7 +99,17 @@ export class CloudSyncService {
   }
 
   async queueLibrary(figures: readonly Figure[]): Promise<void> {
-    await enqueueLibrarySync(figures, this.accountDatabase)
+    const current = await getPracticeData(this.accountDatabase)
+    await enqueuePracticeDataSync({
+      ...current,
+      figures: figures.map((figure) => ({ ...figure })),
+      selection: { activePresetId: null },
+    }, this.accountDatabase)
+    await this.flushWhenOnline()
+  }
+
+  async queuePracticeData(snapshot: PracticeDataSnapshot): Promise<void> {
+    await enqueuePracticeDataSync(snapshot, this.accountDatabase)
     await this.flushWhenOnline()
   }
 
@@ -140,6 +168,15 @@ export class CloudSyncService {
       if (error) throw error
       return
     }
+    if (operation.type === 'practice-data-replace') {
+      const { error } = await this.client.rpc('replace_user_practice_data', {
+        p_figures: operation.payload.figures.map((figure, sortOrder) => toRemoteFigure(figure, sortOrder)),
+        p_presets: operation.payload.presets.map((preset, sortOrder) => toRemotePreset(preset, sortOrder)),
+        p_active_preset_id: operation.payload.selection.activePresetId,
+      })
+      if (error) throw error
+      return
+    }
     const preferences = operation.payload
     const { error } = await this.client.from('account_settings').upsert({
       user_id: this.userId,
@@ -148,6 +185,15 @@ export class CloudSyncService {
       rhythm_pattern: preferences.rhythmPattern,
     }, { onConflict: 'user_id' })
     if (error) throw error
+  }
+}
+
+function toRemotePreset(preset: FigurePreset, sortOrder: number) {
+  return {
+    id: preset.id,
+    name: preset.name,
+    figure_ids: [...preset.figureIds],
+    sort_order: sortOrder,
   }
 }
 
@@ -169,6 +215,14 @@ function fromRemoteFigure(record: RemoteFigure): Figure {
     durationEightCounts: Math.min(16, Math.max(1, Math.round(record.duration_eight_counts))),
     selected: record.selected,
     frequency: validFrequency(record.frequency),
+  }
+}
+
+function fromRemotePreset(record: RemotePreset): FigurePreset {
+  return {
+    id: record.id,
+    name: record.name,
+    figureIds: Array.isArray(record.figure_ids) ? record.figure_ids.filter((id): id is string => typeof id === 'string') : [],
   }
 }
 

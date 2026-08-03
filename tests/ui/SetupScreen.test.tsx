@@ -14,12 +14,13 @@ describe('SetupScreen', () => {
         preferences={{ bpm: 180, durationMs: 600_000, rhythmPattern: 'salsa-three-two' }}
         selectedCount={4}
         totalCount={6}
+        activePresetName="Class favorites"
         canInstall={false}
         accountLabel="Sign in (optional)"
         onBpmChange={vi.fn()}
         onDurationChange={onDurationChange}
         onRhythmChange={onRhythmChange}
-        onOpenLibrary={vi.fn()}
+        onOpenChooser={vi.fn()}
         onOpenAcknowledgements={vi.fn()}
         onOpenAccount={vi.fn()}
         onInstall={vi.fn()}
@@ -32,6 +33,8 @@ describe('SetupScreen', () => {
     expect(onDurationChange).toHaveBeenCalledWith(900_000)
     expect(onRhythmChange).toHaveBeenCalledWith('metronome')
     expect(onStart).toHaveBeenCalledOnce()
+    expect(screen.getByText('Preset: Class favorites')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Choose figures' })).toBeVisible()
   })
 
   it('disables start when no figures are selected', () => {
@@ -40,12 +43,13 @@ describe('SetupScreen', () => {
         preferences={{ bpm: 180, durationMs: 600_000, rhythmPattern: 'salsa-three-two' }}
         selectedCount={0}
         totalCount={6}
+        activePresetName={null}
         canInstall={false}
         accountLabel="Sign in (optional)"
         onBpmChange={vi.fn()}
         onDurationChange={vi.fn()}
         onRhythmChange={vi.fn()}
-        onOpenLibrary={vi.fn()}
+        onOpenChooser={vi.fn()}
         onOpenAcknowledgements={vi.fn()}
         onOpenAccount={vi.fn()}
         onInstall={vi.fn()}

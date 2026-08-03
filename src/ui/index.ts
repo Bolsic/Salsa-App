@@ -1,5 +1,5 @@
 export * from './AcknowledgementsScreen'
 export * from './AccountScreen'
-export * from './FigureLibraryScreen'
+export * from './ChooseFiguresScreen'
 export * from './PracticeScreen'
 export * from './SetupScreen'

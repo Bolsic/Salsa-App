@@ -1,0 +1,111 @@
+import type { RhythmPattern } from '../core'
+import type { SessionPreferences } from '../data'
+
+const DURATIONS: readonly [number | null, string][] = [
+  [5 * 60_000, '5 min'],
+  [10 * 60_000, '10 min'],
+  [15 * 60_000, '15 min'],
+  [30 * 60_000, '30 min'],
+  [null, 'Open'],
+]
+
+interface SetupScreenProps {
+  preferences: SessionPreferences
+  selectedCount: number
+  totalCount: number
+  canInstall: boolean
+  onBpmChange: (bpm: number) => void
+  onDurationChange: (duration: number | null) => void
+  onRhythmChange: (pattern: RhythmPattern) => void
+  onOpenLibrary: () => void
+  onOpenAcknowledgements: () => void
+  onInstall: () => void
+  onStart: () => void
+}
+
+export function SetupScreen(props: SetupScreenProps) {
+  return (
+    <main className="screen setup-screen">
+      <header className="hero">
+        <div className="app-mark" aria-hidden="true">1·2·3</div>
+        <div>
+          <p className="eyebrow">Cuban salsa training</p>
+          <h1>Salsa Practice Caller</h1>
+        </div>
+      </header>
+      <p className="intro">Set the rhythm, pick your figures, and let the caller guide your practice.</p>
+
+      <section className="setting-card" aria-labelledby="tempo-heading">
+        <div className="setting-heading">
+          <h2 id="tempo-heading">Tempo</h2>
+          <strong>{props.preferences.bpm} BPM</strong>
+        </div>
+        <input
+          aria-label="Tempo in beats per minute"
+          type="range"
+          min="80"
+          max="240"
+          value={props.preferences.bpm}
+          onChange={(event) => props.onBpmChange(Number(event.target.value))}
+        />
+        <div className="range-labels"><span>80</span><span>240</span></div>
+      </section>
+
+      <section className="setting-card" aria-labelledby="duration-heading">
+        <h2 id="duration-heading">Session length</h2>
+        <div className="chip-group">
+          {DURATIONS.map(([value, label]) => (
+            <button
+              className={`chip ${props.preferences.durationMs === value ? 'selected' : ''}`}
+              type="button"
+              aria-pressed={props.preferences.durationMs === value}
+              onClick={() => props.onDurationChange(value)}
+              key={label}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="setting-card" aria-labelledby="rhythm-heading">
+        <h2 id="rhythm-heading">Rhythm</h2>
+        <div className="segmented">
+          {([
+            ['salsa-three-two', '3–2 salsa'],
+            ['salsa-two-three', '2–3 salsa'],
+            ['metronome', 'Metronome'],
+          ] as const).map(([value, label]) => (
+            <button
+              type="button"
+              className={props.preferences.rhythmPattern === value ? 'selected' : ''}
+              aria-pressed={props.preferences.rhythmPattern === value}
+              onClick={() => props.onRhythmChange(value)}
+              key={value}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="setting-card figures-summary" aria-labelledby="figures-heading">
+        <div>
+          <h2 id="figures-heading">Figures</h2>
+          <p><strong>{props.selectedCount}</strong> of {props.totalCount} selected</p>
+        </div>
+        <button className="text-button" type="button" onClick={props.onOpenLibrary}>Manage</button>
+      </section>
+
+      <button className="primary-button start-button" type="button" onClick={props.onStart} disabled={props.selectedCount === 0}>
+        Start practice
+      </button>
+      {props.selectedCount === 0 && <p className="field-message">Select at least one figure before starting.</p>}
+
+      <footer className="setup-footer">
+        {props.canInstall && <button className="text-button" type="button" onClick={props.onInstall}>Install app</button>}
+        <button className="text-button" type="button" onClick={props.onOpenAcknowledgements}>Acknowledgements</button>
+      </footer>
+    </main>
+  )
+}

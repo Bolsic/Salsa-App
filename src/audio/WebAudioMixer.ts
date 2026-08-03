@@ -1,0 +1,271 @@
+import type {
+  AnnouncementOutput,
+  PracticeConfig,
+  PracticeSnapshot,
+  RhythmPattern,
+  RhythmOutput,
+} from '../core'
+
+const THREE_TWO_CLAVE = new Set([0, 3, 6, 10, 12])
+const TWO_THREE_CLAVE = new Set([2, 4, 8, 11, 14])
+const CONGA_SLAPS = new Set([2, 10])
+const CONGA_OPEN_TONES = new Set([7, 15])
+
+export type RhythmVoice = 'clave' | 'conga-slap' | 'conga-open' | 'metronome-tick' | 'metronome-accent'
+
+/** Pure rhythm plan used by the real-time mixer and timing tests. */
+export function rhythmVoicesAtHalfBeat(pattern: RhythmPattern, musicalHalfBeat: number): RhythmVoice[] {
+  const position = ((musicalHalfBeat % 16) + 16) % 16
+  if (pattern === 'metronome') {
+    if (position % 2 !== 0) return []
+    return position === 0 || position === 8 ? ['metronome-accent'] : ['metronome-tick']
+  }
+
+  const voices: RhythmVoice[] = []
+  const claveHits = pattern === 'salsa-three-two' ? THREE_TWO_CLAVE : TWO_THREE_CLAVE
+  if (claveHits.has(position)) voices.push('clave')
+  if (CONGA_SLAPS.has(position)) voices.push('conga-slap')
+  if (CONGA_OPEN_TONES.has(position)) voices.push('conga-open')
+  return voices
+}
+
+interface SampleBank {
+  clave: AudioBuffer
+  congaOpen: AudioBuffer
+  congaSlap: AudioBuffer
+  metronomeTick: AudioBuffer
+  metronomeAccent: AudioBuffer
+  countIn: AudioBuffer
+  cue: AudioBuffer
+}
+
+export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
+  private context: AudioContext | null = null
+  private samples: SampleBank | null = null
+  private loading: Promise<void> | null = null
+  private sessionGain: GainNode | null = null
+  private sources = new Set<AudioBufferSourceNode>()
+  private sessionActive = false
+  private intentionallyChangingState = false
+
+  constructor(private readonly onUnexpectedSuspension: () => void) {}
+
+  get currentTime(): number {
+    return this.requireContext().currentTime
+  }
+
+  async prepare(): Promise<void> {
+    const context = this.ensureContext()
+    this.intentionallyChangingState = true
+    try {
+      if (context.state !== 'running') await context.resume()
+    } finally {
+      this.intentionallyChangingState = false
+    }
+    this.loading ??= this.loadSamples(context)
+    await this.loading
+  }
+
+  beginSession(): void {
+    this.sessionActive = true
+    this.ensureSessionGain()
+  }
+
+  scheduleRhythm(
+    atSeconds: number,
+    snapshot: PracticeSnapshot,
+    musicalHalfBeat: number,
+    config: PracticeConfig,
+  ): void {
+    const samples = this.requireSamples()
+    if (snapshot.phase === 'count-in') {
+      if (musicalHalfBeat % 2 === 0) this.scheduleBuffer(samples.countIn, atSeconds, 0.74)
+      return
+    }
+    if (snapshot.phase === 'paused' || snapshot.phase === 'completed' || snapshot.phase === 'idle') return
+
+    for (const voice of rhythmVoicesAtHalfBeat(config.rhythmPattern, musicalHalfBeat)) {
+      if (voice === 'clave') this.scheduleBuffer(samples.clave, atSeconds, 0.82)
+      else if (voice === 'conga-slap') this.scheduleBuffer(samples.congaSlap, atSeconds, 0.63)
+      else if (voice === 'conga-open') this.scheduleBuffer(samples.congaOpen, atSeconds, 0.72)
+      else if (voice === 'metronome-accent') this.scheduleBuffer(samples.metronomeAccent, atSeconds, 0.92)
+      else this.scheduleBuffer(samples.metronomeTick, atSeconds, 0.54)
+    }
+  }
+
+  scheduleCue(atSeconds: number): void {
+    this.scheduleBuffer(this.requireSamples().cue, atSeconds, 0.9)
+  }
+
+  cancel(): void {
+    this.sessionActive = false
+    const now = this.context?.currentTime ?? 0
+    if (this.sessionGain) {
+      this.sessionGain.gain.cancelScheduledValues(now)
+      this.sessionGain.gain.setValueAtTime(0, now)
+    }
+    for (const source of this.sources) {
+      try {
+        source.stop()
+      } catch {
+        // A source that has already ended needs no further cleanup.
+      }
+    }
+    this.sources.clear()
+    this.sessionGain?.disconnect()
+    this.sessionGain = null
+  }
+
+  async close(): Promise<void> {
+    this.cancel()
+    if (this.context && this.context.state !== 'closed') {
+      this.intentionallyChangingState = true
+      try {
+        await this.context.close()
+      } finally {
+        this.intentionallyChangingState = false
+      }
+    }
+  }
+
+  private ensureContext(): AudioContext {
+    if (!this.context) {
+      this.context = new AudioContext({ latencyHint: 'interactive' })
+      this.context.addEventListener('statechange', () => {
+        if (
+          this.sessionActive
+          && !this.intentionallyChangingState
+          && this.context?.state !== 'running'
+          && this.context?.state !== 'closed'
+        ) {
+          this.onUnexpectedSuspension()
+        }
+      })
+    }
+    return this.context
+  }
+
+  private ensureSessionGain(): GainNode {
+    if (!this.sessionGain) {
+      this.sessionGain = this.requireContext().createGain()
+      this.sessionGain.gain.value = 1
+      this.sessionGain.connect(this.requireContext().destination)
+    }
+    return this.sessionGain
+  }
+
+  private scheduleBuffer(buffer: AudioBuffer, atSeconds: number, gain: number): void {
+    const context = this.requireContext()
+    const source = context.createBufferSource()
+    const voiceGain = context.createGain()
+    source.buffer = buffer
+    voiceGain.gain.value = gain
+    source.connect(voiceGain).connect(this.ensureSessionGain())
+    this.sources.add(source)
+    source.addEventListener('ended', () => {
+      this.sources.delete(source)
+      source.disconnect()
+      voiceGain.disconnect()
+    })
+    source.start(Math.max(atSeconds, context.currentTime))
+  }
+
+  private async loadSamples(context: AudioContext): Promise<void> {
+    const base = import.meta.env.BASE_URL
+    const [clave, congaOpen, congaSlap] = await Promise.all([
+      this.decodeOrFallback(`${base}audio/clave.wav`, () => synthTone(context, 1_850, 0.045, 45)),
+      this.decodeOrFallback(`${base}audio/conga_open.wav`, () => synthConga(context)),
+      this.decodeOrFallback(`${base}audio/conga_slap.wav`, () => synthNoise(context)),
+    ])
+    this.samples = {
+      clave,
+      congaOpen,
+      congaSlap,
+      metronomeTick: synthTone(context, 980, 0.035, 95),
+      metronomeAccent: synthTone(context, 1_620, 0.052, 70),
+      countIn: synthTone(context, 1_150, 0.055, 40),
+      cue: synthCue(context),
+    }
+  }
+
+  private async decodeOrFallback(url: string, fallback: () => AudioBuffer): Promise<AudioBuffer> {
+    try {
+      const response = await fetch(url)
+      if (!response.ok) throw new Error(`Audio request failed: ${response.status}`)
+      return await this.requireContext().decodeAudioData(await response.arrayBuffer())
+    } catch {
+      return fallback()
+    }
+  }
+
+  private requireContext(): AudioContext {
+    if (!this.context) throw new Error('Audio has not been prepared.')
+    return this.context
+  }
+
+  private requireSamples(): SampleBank {
+    if (!this.samples) throw new Error('Audio samples have not loaded.')
+    return this.samples
+  }
+}
+
+function synthTone(context: BaseAudioContext, frequency: number, seconds: number, decay: number): AudioBuffer {
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * seconds), context.sampleRate)
+  const values = buffer.getChannelData(0)
+  for (let index = 0; index < values.length; index += 1) {
+    const time = index / context.sampleRate
+    values[index] = Math.sin(2 * Math.PI * frequency * time) * Math.exp(-decay * time)
+  }
+  return buffer
+}
+
+function synthConga(context: BaseAudioContext): AudioBuffer {
+  const seconds = 0.22
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * seconds), context.sampleRate)
+  const values = buffer.getChannelData(0)
+  for (let index = 0; index < values.length; index += 1) {
+    const time = index / context.sampleRate
+    const pitch = 185 * (1 + 0.18 * Math.exp(-30 * time))
+    const body = Math.sin(2 * Math.PI * pitch * time)
+    const overtone = 0.28 * Math.sin(2 * Math.PI * pitch * 2.05 * time)
+    values[index] = (body + overtone) * Math.exp(-15 * time)
+  }
+  return buffer
+}
+
+function synthNoise(context: BaseAudioContext): AudioBuffer {
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.075), context.sampleRate)
+  const values = buffer.getChannelData(0)
+  let state = 0x5a15a
+  let filtered = 0
+  for (let index = 0; index < values.length; index += 1) {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0
+    const noise = state / 0xffff_ffff * 2 - 1
+    filtered = filtered * 0.35 + noise * 0.65
+    values[index] = filtered * Math.exp(-50 * index / context.sampleRate)
+  }
+  return buffer
+}
+
+function synthCue(context: BaseAudioContext): AudioBuffer {
+  const firstSeconds = 0.095
+  const gapSeconds = 0.055
+  const secondSeconds = 0.12
+  const buffer = context.createBuffer(
+    1,
+    Math.ceil(context.sampleRate * (firstSeconds + gapSeconds + secondSeconds)),
+    context.sampleRate,
+  )
+  const values = buffer.getChannelData(0)
+  const secondStart = Math.floor(context.sampleRate * (firstSeconds + gapSeconds))
+  for (let index = 0; index < values.length; index += 1) {
+    if (index < context.sampleRate * firstSeconds) {
+      const time = index / context.sampleRate
+      values[index] = 0.72 * Math.sin(2 * Math.PI * 760 * time) * Math.exp(-18 * time)
+    } else if (index >= secondStart) {
+      const time = (index - secondStart) / context.sampleRate
+      values[index] = 0.68 * Math.sin(2 * Math.PI * 1_080 * time) * Math.exp(-16 * time)
+    }
+  }
+  return buffer
+}

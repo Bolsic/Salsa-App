@@ -1,0 +1,88 @@
+export type FrequencyLevel = 'rare' | 'normal' | 'frequent'
+export type RhythmPattern = 'salsa-two-three' | 'salsa-three-two' | 'metronome'
+export type PauseReason = 'user' | 'background' | 'audio-focus-loss'
+export type CompletionReason = 'timer' | 'user'
+export type EnginePhase = 'idle' | 'count-in' | 'basic' | 'figure' | 'paused' | 'completed'
+
+export interface Figure {
+  id: string
+  name: string
+  durationEightCounts: number
+  selected: boolean
+  frequency: FrequencyLevel
+}
+
+export interface PracticeConfig {
+  bpm: number
+  sessionDurationMs: number | null
+  figures: Figure[]
+  rhythmPattern: RhythmPattern
+  basicGapRange: readonly [number, number]
+}
+
+export type PracticeAction =
+  | { type: 'count-in' }
+  | { type: 'basic' }
+  | { type: 'figure'; figure: Figure }
+
+export type PracticeEvent =
+  | { type: 'action-started'; action: PracticeAction }
+  | { type: 'count-changed'; count: number }
+  | { type: 'figure-called'; figure: Figure }
+  | { type: 'paused'; reason: PauseReason }
+  | { type: 'completed'; reason: CompletionReason }
+
+export interface PracticeSnapshot {
+  phase: EnginePhase
+  action: PracticeAction | null
+  count: number | null
+  calledFigure: Figure | null
+  activeElapsedMs: number
+}
+
+export interface PracticeClock {
+  nowMillis(): number
+}
+
+export interface RandomSource {
+  nextInt(fromInclusive: number, untilExclusive: number): number
+}
+
+export interface RhythmOutput {
+  prepare(): Promise<void>
+  scheduleRhythm(
+    atSeconds: number,
+    snapshot: PracticeSnapshot,
+    musicalHalfBeat: number,
+    config: PracticeConfig,
+  ): void
+  cancel(): void
+}
+
+export interface AnnouncementOutput {
+  scheduleCue(atSeconds: number): void
+  cancel(): void
+}
+
+export function validateFigure(figure: Pick<Figure, 'name' | 'durationEightCounts'>): void {
+  if (!figure.name.trim()) throw new Error('Figure name must not be blank.')
+  if (!Number.isInteger(figure.durationEightCounts) || figure.durationEightCounts < 1 || figure.durationEightCounts > 16) {
+    throw new Error('Figure duration must be between 1 and 16 eight-counts.')
+  }
+}
+
+export function validatePracticeConfig(config: PracticeConfig): void {
+  if (!Number.isInteger(config.bpm) || config.bpm < 80 || config.bpm > 240) {
+    throw new Error('BPM must be between 80 and 240.')
+  }
+  if (config.sessionDurationMs !== null && config.sessionDurationMs <= 0) {
+    throw new Error('Session duration must be positive or open-ended.')
+  }
+  if (!config.figures.some((figure) => figure.selected)) {
+    throw new Error('Select at least one figure before starting.')
+  }
+  const [minimum, maximum] = config.basicGapRange
+  if (!Number.isInteger(minimum) || !Number.isInteger(maximum) || minimum < 1 || maximum < minimum) {
+    throw new Error('The basic gap range must contain positive values.')
+  }
+}

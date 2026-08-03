@@ -1,0 +1,54 @@
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import { SetupScreen } from '../../src/ui'
+
+describe('SetupScreen', () => {
+  it('changes duration and rhythm and starts a valid session', async () => {
+    const user = userEvent.setup()
+    const onDurationChange = vi.fn()
+    const onRhythmChange = vi.fn()
+    const onStart = vi.fn()
+    render(
+      <SetupScreen
+        preferences={{ bpm: 180, durationMs: 600_000, rhythmPattern: 'salsa-three-two' }}
+        selectedCount={4}
+        totalCount={6}
+        canInstall={false}
+        onBpmChange={vi.fn()}
+        onDurationChange={onDurationChange}
+        onRhythmChange={onRhythmChange}
+        onOpenLibrary={vi.fn()}
+        onOpenAcknowledgements={vi.fn()}
+        onInstall={vi.fn()}
+        onStart={onStart}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: '15 min' }))
+    await user.click(screen.getByRole('button', { name: 'Metronome' }))
+    await user.click(screen.getByRole('button', { name: 'Start practice' }))
+    expect(onDurationChange).toHaveBeenCalledWith(900_000)
+    expect(onRhythmChange).toHaveBeenCalledWith('metronome')
+    expect(onStart).toHaveBeenCalledOnce()
+  })
+
+  it('disables start when no figures are selected', () => {
+    render(
+      <SetupScreen
+        preferences={{ bpm: 180, durationMs: 600_000, rhythmPattern: 'salsa-three-two' }}
+        selectedCount={0}
+        totalCount={6}
+        canInstall={false}
+        onBpmChange={vi.fn()}
+        onDurationChange={vi.fn()}
+        onRhythmChange={vi.fn()}
+        onOpenLibrary={vi.fn()}
+        onOpenAcknowledgements={vi.fn()}
+        onInstall={vi.fn()}
+        onStart={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Start practice' })).toBeDisabled()
+    expect(screen.getByText('Select at least one figure before starting.')).toBeVisible()
+  })
+})

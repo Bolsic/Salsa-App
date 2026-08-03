@@ -1,0 +1,18 @@
+FreePats World Percussion — provenance record
+================================================
+
+Version: 2020-09-05
+Project: https://freepats.zenvoid.org/Percussion/world-and-rare-percussion.html
+Archive: https://github.com/freepats/world-percussion/releases/download/2020-09-05/WorldPercussion-SFZ%2BWAV-20200905.7z
+Creators credited by the bank: Xavimart (Javier), Gonzalo, Roberto, and Versilian Studios LLC.
+
+The FreePats project page and included README state:
+- Claves and conga are made from samples of the Versilian Community Sample Library.
+- The Versilian Community Sample Library is a CC0 sample library created by Versilian Studios LLC.
+- The sound bank is published under Creative Commons CC0 1.0.
+
+CC0 1.0 Universal: https://creativecommons.org/publicdomain/zero/1.0/
+Legal code: https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+This record was created on 2026-08-01. See docs/AUDIO_ASSETS.md for the selected source
+files, processing details, and bundled SHA-256 hashes.

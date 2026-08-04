@@ -39,7 +39,7 @@ describe('CloudSyncService', () => {
     await applyPreset(preset.id, 'rueda', guest)
     const soloPreset = await savePreset({ name: 'Solo short list', figureIds: [SOLO_STARTER_FIGURES[0].id] }, 'solo', guest)
     await applyPreset(soloPreset.id, 'solo', guest)
-    await savePreferences({ bpm: 200, durationMs: null, rhythmPattern: 'metronome' }, guest)
+    await savePreferences({ bpm: 200, durationMs: null, rhythmPattern: 'metronome', spokenCallsEnabled: false }, guest)
     await savePracticeMode('solo', guest)
 
     const backend = new FakeSupabase()
@@ -52,7 +52,7 @@ describe('CloudSyncService', () => {
     )
     await sync.initialize(guest)
 
-    expect(backend.settings).toMatchObject({ user_id: 'user-one', bpm: 200, duration_ms: null, rhythm_pattern: 'metronome' })
+    expect(backend.settings).toMatchObject({ user_id: 'user-one', bpm: 200, duration_ms: null, rhythm_pattern: 'metronome', spoken_calls_enabled: false })
     expect(backend.figures.some((figure) => figure.name === 'Setenta')).toBe(true)
     expect(backend.soloFigures.map((figure) => figure.name)).toEqual(['Echo', 'Son', 'Cumbia'])
     expect(backend.presets.some((candidate) => candidate.name === 'Short list')).toBe(true)
@@ -62,7 +62,7 @@ describe('CloudSyncService', () => {
     expect(await getSelectionState('rueda', account)).toEqual({ activePresetId: preset.id })
     expect(await getSelectionState('solo', account)).toEqual({ activePresetId: soloPreset.id })
     expect(await getPracticeMode(account)).toBe('solo')
-    expect(await getPreferences(account)).toEqual({ bpm: 200, durationMs: null, rhythmPattern: 'metronome' })
+    expect(await getPreferences(account)).toEqual({ bpm: 200, durationMs: null, rhythmPattern: 'metronome', spokenCallsEnabled: false })
     expect(onStatus).toHaveBeenLastCalledWith('synced')
   })
 
@@ -79,6 +79,7 @@ describe('CloudSyncService', () => {
       active_preset_id: 'remote-preset',
       active_solo_preset_id: 'remote-solo-preset',
       active_practice_mode: 'solo',
+      spoken_calls_enabled: true,
     }
     backend.figures = [
       { id: 'one', name: 'Enchufla', duration_eight_counts: 1, selected: true, frequency: 'normal', sort_order: 0 },
@@ -89,6 +90,10 @@ describe('CloudSyncService', () => {
       { id: 'solo-one', name: 'Echo', duration_eight_counts: 2, selected: true, frequency: 'normal', sort_order: 0 },
     ]
     backend.soloPresets = [{ id: 'remote-solo-preset', name: 'Remote solo set', figure_ids: ['solo-one'], sort_order: 0 }]
+    backend.speech = [
+      { practice_mode: 'rueda', figure_id: 'one', spoken_text: 'Enchúfla', speech_locale: 'es-ES' },
+      { practice_mode: 'solo', figure_id: 'solo-one', spoken_text: 'Одјек', speech_locale: 'sr-RS' },
+    ]
     const sync = new CloudSyncService(backend as unknown as SupabaseClient, 'user-one', account, vi.fn())
     await sync.initialize(guest)
 
@@ -97,6 +102,8 @@ describe('CloudSyncService', () => {
     expect(await getSelectionState('rueda', account)).toEqual({ activePresetId: 'remote-preset' })
     expect(await getSelectionState('solo', account)).toEqual({ activePresetId: 'remote-solo-preset' })
     expect(await getPracticeMode(account)).toBe('solo')
+    expect((await listFigures('rueda', account))[0]).toMatchObject({ spokenText: 'Enchúfla', speechLocale: 'es-ES' })
+    expect((await listFigures('solo', account))[0]).toMatchObject({ spokenText: 'Одјек', speechLocale: 'sr-RS' })
 
     const localFigures = await listFigures('rueda', account)
     await enqueueLibrarySync(localFigures, account)
@@ -117,9 +124,13 @@ describe('CloudSyncService', () => {
     const snapshot = await getPracticeData(account)
     await sync.queuePracticeData(snapshot)
 
-    expect(backend.lastRpc).toBe('replace_user_practice_modes')
+    expect(backend.lastRpc).toBe('replace_user_practice_modes_v2')
     expect(backend.figures.every((figure) => figure.name !== 'Echo')).toBe(true)
     expect(backend.soloFigures.map((figure) => figure.name)).toEqual(['Echo', 'Son', 'Cumbia'])
+    expect(backend.speech).toHaveLength(9)
+    expect(backend.speech).toContainEqual(expect.objectContaining({
+      practice_mode: 'solo', figure_id: 'starter-solo-echo', spoken_text: null, speech_locale: 'en-US',
+    }))
   })
 })
 
@@ -129,6 +140,7 @@ class FakeSupabase {
   presets: Array<Record<string, unknown>> = []
   soloFigures: Array<Record<string, unknown>> = []
   soloPresets: Array<Record<string, unknown>> = []
+  speech: Array<Record<string, unknown>> = []
   lastRpc: string | null = null
 
   from(table: string) {
@@ -166,6 +178,11 @@ class FakeSupabase {
         }),
       }),
     }
+    if (table === 'user_figure_speech') return {
+      select: () => ({
+        eq: async () => ({ data: this.speech, error: null }),
+      }),
+    }
     return {
       select: () => ({
         eq: () => ({
@@ -177,11 +194,12 @@ class FakeSupabase {
 
   async rpc(name: string, args: Record<string, unknown>) {
     this.lastRpc = name
-    if (name === 'replace_user_practice_modes') {
+    if (name === 'replace_user_practice_modes_v2') {
       this.figures = args.p_rueda_figures as Array<Record<string, unknown>>
       this.presets = args.p_rueda_presets as Array<Record<string, unknown>>
       this.soloFigures = args.p_solo_figures as Array<Record<string, unknown>>
       this.soloPresets = args.p_solo_presets as Array<Record<string, unknown>>
+      this.speech = args.p_speech as Array<Record<string, unknown>>
       this.settings = {
         ...(this.settings ?? {}),
         user_id: 'user-one',

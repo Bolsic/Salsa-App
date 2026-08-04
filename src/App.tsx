@@ -13,7 +13,7 @@ import {
   updatePassword,
   type SyncStatus,
 } from './auth'
-import type { PracticeConfig, PracticeMode, PracticeSnapshot, RhythmPattern } from './core'
+import type { Figure, PracticeConfig, PracticeMode, PracticeSnapshot, RhythmPattern, SpeechLocale } from './core'
 import {
   DEFAULT_PREFERENCES,
   DEFAULT_PRACTICE_MODE,
@@ -37,6 +37,7 @@ import {
 } from './data'
 import { releasePracticeWakeLock, requestPracticeWakeLock } from './platform/wakeLock'
 import { updateServiceWorker } from './pwa'
+import { SpeechAudioRepository } from './speech'
 import { AccountScreen, AcknowledgementsScreen, ChooseFiguresScreen, PracticeScreen, SetupScreen } from './ui'
 
 type Screen = 'setup' | 'chooser' | 'practice' | 'acknowledgements' | 'account'
@@ -55,6 +56,8 @@ export default function App() {
   const [loading, setLoading] = useState(true)
   const [message, setMessage] = useState<string | null>(null)
   const [wakeWarning, setWakeWarning] = useState<string | null>(null)
+  const [unavailableSpeechFigureIds, setUnavailableSpeechFigureIds] = useState<string[]>([])
+  const [preparingPractice, setPreparingPractice] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [authReady, setAuthReady] = useState(() => supabase === null)
@@ -65,6 +68,7 @@ export default function App() {
   const controller = useRef<PracticeSessionController | null>(null)
   const activeDatabase = useRef<SalsaDatabase>(database)
   const activeSync = useRef<CloudSyncService | null>(null)
+  const speechRepository = useRef<SpeechAudioRepository | null>(null)
 
   const { figures, presets, selection } = practiceData[practiceMode]
   const selectedCount = useMemo(() => figures.filter((figure) => figure.selected).length, [figures])
@@ -134,6 +138,7 @@ export default function App() {
           : null
         activeDatabase.current = db
         activeSync.current = sync
+        speechRepository.current = new SpeechAudioRepository(db, supabase, userId)
         if (sync) {
           try {
             await sync.initialize(database)
@@ -163,6 +168,7 @@ export default function App() {
       if (activeDatabase.current === db) {
         activeDatabase.current = database
         activeSync.current = null
+        speechRepository.current = null
       }
       if (db !== database) db.close()
     }
@@ -262,6 +268,7 @@ export default function App() {
     practiceMode,
     rhythmPattern: preferences.rhythmPattern,
     basicGapRange: [1, 3],
+    spokenCallsEnabled: preferences.spokenCallsEnabled && supabase !== null,
   }), [figures, practiceMode, preferences])
 
   const acquireWakeLock = useCallback(async () => {
@@ -269,10 +276,13 @@ export default function App() {
     setWakeWarning(result === 'active' ? null : 'Keep this app visible. Your browser could not prevent the screen from locking; disable auto-lock if needed.')
   }, [])
 
-  const createController = useCallback(() => new PracticeSessionController((nextSnapshot) => {
-    setSnapshot(nextSnapshot)
-    if (nextSnapshot.phase === 'completed') void releasePracticeWakeLock()
-  }), [])
+  const createController = useCallback(() => new PracticeSessionController(
+    (nextSnapshot) => {
+      setSnapshot(nextSnapshot)
+      if (nextSnapshot.phase === 'completed') void releasePracticeWakeLock()
+    },
+    speechRepository.current,
+  ), [])
 
   const startPractice = async () => {
     if (selectedCount === 0) {
@@ -281,16 +291,22 @@ export default function App() {
     }
     setMessage(null)
     setWakeWarning(null)
+    setUnavailableSpeechFigureIds([])
+    setPreparingPractice(true)
     setSnapshot(null)
     setScreen('practice')
     const nextController = createController()
     controller.current = nextController
     try {
-      await nextController.start(config())
+      const preparation = await nextController.start(config())
+      setPreparingPractice(false)
+      if (!preparation.started) return
+      setUnavailableSpeechFigureIds(preparation.unavailableFigureIds)
       await acquireWakeLock()
     } catch (error) {
       await nextController.dispose()
       controller.current = null
+      setPreparingPractice(false)
       setScreen('setup')
       reportError(error)
     }
@@ -302,11 +318,16 @@ export default function App() {
   }
 
   const resumePractice = async () => {
+    setPreparingPractice(true)
     try {
-      await controller.current?.resume(config())
+      const preparation = await controller.current?.resume(config())
+      if (!preparation?.started) return
+      setUnavailableSpeechFigureIds(preparation.unavailableFigureIds)
       await acquireWakeLock()
     } catch (error) {
       reportError(error)
+    } finally {
+      setPreparingPractice(false)
     }
   }
 
@@ -320,6 +341,8 @@ export default function App() {
     controller.current = null
     setSnapshot(null)
     setWakeWarning(null)
+    setUnavailableSpeechFigureIds([])
+    setPreparingPractice(false)
     setScreen('setup')
   }
 
@@ -329,22 +352,69 @@ export default function App() {
     return next
   }
 
-  const persistFigure = async (id: string | null, name: string, durationEightCounts: number): Promise<boolean> => {
+  const persistFigure = async (
+    id: string | null,
+    name: string,
+    durationEightCounts: number,
+    spokenText: string | null,
+    speechLocale: SpeechLocale,
+  ): Promise<boolean> => {
     try {
       const db = activeDatabase.current
       const existing = id ? figures.find((figure) => figure.id === id) : null
-      await saveFigure({
+      const speech = userId
+        ? { spokenText, speechLocale }
+        : { spokenText: existing?.spokenText ?? null, speechLocale: existing?.speechLocale ?? 'es-ES' as const }
+      const savedFigure = await saveFigure({
         id: id ?? undefined,
         name,
         durationEightCounts,
         selected: existing?.selected,
         frequency: existing?.frequency,
+        ...speech,
       }, practiceMode, db)
       await refreshAndSyncPracticeData(db)
+      if (userId && preferences.spokenCallsEnabled) {
+        const warming = new AbortController()
+        void speechRepository.current?.getPrompt(savedFigure, warming.signal).catch(() => null)
+      }
       return true
     } catch (error) {
       reportError(error)
       return false
+    }
+  }
+
+  const previewFigure = async (
+    preview: Pick<Figure, 'id' | 'name' | 'spokenText' | 'speechLocale' | 'practiceMode'>,
+  ): Promise<boolean> => {
+    const repository = speechRepository.current
+    if (!repository || !userId) return false
+    const context = new AudioContext({ latencyHint: 'interactive' })
+    const controller = new AbortController()
+    try {
+      if (context.state !== 'running') await context.resume()
+      const clip = await repository.getPrompt({
+        ...preview,
+        durationEightCounts: 1,
+        selected: false,
+        frequency: 'normal',
+      }, controller.signal)
+      if (!clip) return false
+      const buffer = await context.decodeAudioData(clip.bytes.slice(0))
+      const source = context.createBufferSource()
+      source.buffer = buffer
+      source.connect(context.destination)
+      await new Promise<void>((resolve) => {
+        source.addEventListener('ended', () => resolve(), { once: true })
+        source.start()
+      })
+      return true
+    } catch {
+      return false
+    } finally {
+      controller.abort()
+      if (context.state !== 'closed') await context.close()
     }
   }
 
@@ -377,9 +447,11 @@ export default function App() {
           activePresetName={activePresetName}
           canInstall={installPrompt !== null}
           accountLabel={user?.email ? 'Account' : 'Sign in (optional)'}
+          speechConfigured={supabase !== null}
           onBpmChange={(bpm) => updatePreferences({ ...preferences, bpm })}
           onDurationChange={(durationMs) => updatePreferences({ ...preferences, durationMs })}
           onRhythmChange={(rhythmPattern: RhythmPattern) => updatePreferences({ ...preferences, rhythmPattern })}
+          onSpokenCallsChange={(spokenCallsEnabled) => updatePreferences({ ...preferences, spokenCallsEnabled })}
           onPracticeModeChange={updatePracticeMode}
           onOpenChooser={() => setScreen('chooser')}
           onOpenAcknowledgements={() => setScreen('acknowledgements')}
@@ -397,6 +469,7 @@ export default function App() {
           presets={presets}
           practiceMode={practiceMode}
           activePresetId={selection.activePresetId}
+          signedIn={user !== null}
           onDone={() => setScreen('setup')}
           onToggle={(figure, selected) => {
             const db = activeDatabase.current
@@ -405,6 +478,7 @@ export default function App() {
               .catch(reportError)
           }}
           onSaveFigure={persistFigure}
+          onPreviewFigure={previewFigure}
           onDeleteFigure={(figure) => {
             const db = activeDatabase.current
             void deleteFigure(figure.id, practiceMode, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
@@ -432,6 +506,10 @@ export default function App() {
           bpm={preferences.bpm}
           durationMs={preferences.durationMs}
           wakeWarning={wakeWarning}
+          spokenCallsEnabled={preferences.spokenCallsEnabled && supabase !== null}
+          unavailableSpeechFigureIds={unavailableSpeechFigureIds}
+          speechWarning={speechFallbackMessage(unavailableSpeechFigureIds.length)}
+          preparing={preparingPractice}
           onBpmChange={(bpm) => updatePreferences({ ...preferences, bpm })}
           onPause={pausePractice}
           onResume={() => { void resumePractice() }}
@@ -495,4 +573,9 @@ function emptyPracticeData(): PracticeDataSnapshot {
     rueda: { figures: [], presets: [], selection: { activePresetId: null } },
     solo: { figures: [], presets: [], selection: { activePresetId: null } },
   }
+}
+
+function speechFallbackMessage(unavailableCount: number): string | null {
+  if (unavailableCount === 0) return null
+  return `${unavailableCount} spoken call${unavailableCount === 1 ? ' is' : 's are'} unavailable. Cue sounds will be used.`
 }

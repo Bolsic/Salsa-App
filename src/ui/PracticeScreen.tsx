@@ -6,6 +6,10 @@ interface Props {
   bpm: number
   durationMs: number | null
   wakeWarning: string | null
+  spokenCallsEnabled: boolean
+  unavailableSpeechFigureIds: readonly string[]
+  speechWarning: string | null
+  preparing: boolean
   onBpmChange: (bpm: number) => void
   onPause: () => void
   onResume: () => void
@@ -13,9 +17,9 @@ interface Props {
   onDone: () => void
 }
 
-export function PracticeScreen({ snapshot, practiceMode, bpm, durationMs, wakeWarning, onBpmChange, onPause, onResume, onStop, onDone }: Props) {
+export function PracticeScreen({ snapshot, practiceMode, bpm, durationMs, wakeWarning, spokenCallsEnabled, unavailableSpeechFigureIds, speechWarning, preparing, onBpmChange, onPause, onResume, onStop, onDone }: Props) {
   const phase = snapshot?.phase ?? 'idle'
-  const actionName = actionLabel(snapshot)
+  const actionName = preparing ? 'Preparing spoken calls' : actionLabel(snapshot)
   const remaining = durationMs === null ? null : Math.max(0, durationMs - (snapshot?.activeElapsedMs ?? 0))
 
   return (
@@ -24,17 +28,21 @@ export function PracticeScreen({ snapshot, practiceMode, bpm, durationMs, wakeWa
         <p className="eyebrow">{practiceMode === 'rueda' ? 'Rueda' : 'Solo'} · {remaining === null ? 'Open session' : formatTime(remaining)}</p>
         <h1>{actionName}</h1>
         <div className="count" aria-live="polite" aria-label={snapshot?.count ? `Count ${snapshot.count}` : undefined}>
-          {snapshot?.count ?? '—'}
+          {preparing ? '—' : snapshot?.count ?? '—'}
         </div>
 
         {snapshot?.calledFigure && (
-          <aside className="upcoming" aria-live="assertive">
+          <aside
+            className="upcoming"
+            aria-live={spokenCallsEnabled && !unavailableSpeechFigureIds.includes(snapshot.calledFigure.id) ? 'off' : 'assertive'}
+          >
             <span>Next</span>
             <strong>{snapshot.calledFigure.name}</strong>
           </aside>
         )}
 
         {wakeWarning && <p className="warning-banner">{wakeWarning}</p>}
+        {speechWarning && <p className="warning-banner">{speechWarning}</p>}
 
         {phase === 'paused' && (
           <section className="paused-tempo">
@@ -52,7 +60,12 @@ export function PracticeScreen({ snapshot, practiceMode, bpm, durationMs, wakeWa
       </div>
 
       <div className="practice-actions">
-        {phase === 'completed' ? (
+        {preparing ? (
+          <>
+            <button className="primary-button" type="button" disabled>Preparing…</button>
+            <button className="secondary-button" type="button" onClick={onStop}>End</button>
+          </>
+        ) : phase === 'completed' ? (
           <button className="primary-button" type="button" onClick={onDone}>Done</button>
         ) : phase === 'paused' ? (
           <>
@@ -71,13 +84,13 @@ export function PracticeScreen({ snapshot, practiceMode, bpm, durationMs, wakeWa
 }
 
 function actionLabel(snapshot: PracticeSnapshot | null): string {
-  if (!snapshot) return 'Preparing audio'
+  if (!snapshot) return 'Preparing spoken calls'
   if (snapshot.action?.type === 'count-in') return 'Get ready'
   if (snapshot.action?.type === 'basic') return 'Basic'
   if (snapshot.action?.type === 'figure') return snapshot.action.figure.name
   if (snapshot.phase === 'paused') return 'Paused'
   if (snapshot.phase === 'completed') return 'Session complete'
-  return 'Preparing audio'
+  return 'Preparing spoken calls'
 }
 
 function formatTime(milliseconds: number): string {

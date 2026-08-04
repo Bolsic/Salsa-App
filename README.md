@@ -12,6 +12,7 @@ counts 4 and 5 of the preceding basic eight-count.
 - Four-beat count-in and random 1–3 eight-count basic gaps
 - Separate Rueda and Solo figure libraries, each with editable figures and reusable named presets
 - Seeded Solo figures: Echo, Son, and Cumbia, each lasting two eight-counts
+- Optional English, Spanish, Serbian Latin, and Serbian Cyrillic spoken figure calls
 - Optional email/password accounts for cloud backup and cross-device synchronization
 - 5, 10, 15, and 30-minute or open-ended sessions
 - Pause on backgrounding, screen lock, or unexpected audio interruption
@@ -65,12 +66,36 @@ production build uses `/Salsa-App/` as its base path.
 1. Create a Supabase project and run the files in `supabase/migrations` in
    timestamp order in its SQL Editor (or apply them with the Supabase CLI).
    Existing projects must apply `20260804120000_practice_modes.sql` after the
-   earlier migrations and before deploying the practice-mode frontend.
+   earlier migrations. Apply `20260804160000_spoken_calls.sql` after it before
+   deploying the spoken-calls frontend.
 2. Keep email/password authentication and email confirmation enabled. Set the
    Auth Site URL to `https://bolsic.github.io/Salsa-App/` and add that URL plus
    its `?reset-password=1` form to the allowed redirect URLs.
 3. Add GitHub repository variables named `VITE_SUPABASE_URL` and
    `VITE_SUPABASE_PUBLISHABLE_KEY`. The Pages workflow injects them at build time.
+
+### Azure spoken calls
+
+Spoken calls are synthesized by an Azure Speech resource through the
+`synthesize-figure` Supabase Edge Function. Set `AZURE_SPEECH_KEY` and
+`AZURE_SPEECH_REGION` as Edge Function secrets, then deploy the function. Never
+put either value in frontend environment variables, repository files, logs, or
+GitHub Pages variables.
+
+The function permits guests to request only the fixed starter calls. Creating
+or changing a call for a custom figure requires a signed-in account, and that
+rule is enforced again in the Edge Function. Generated MP3 files are cached in
+a private Storage bucket and in IndexedDB on each device. Practice never waits
+for a network request at cue time: selected calls are prepared before the Web
+Audio timeline begins, and unavailable calls fall back to the two-tone cue.
+
+Cached calls remain usable offline, subject to browser storage eviction. Voice
+generation failures do not prevent rhythm or text-based practice.
+Calls that are too long to finish before the figure begins at the selected BPM
+fall back to the cue instead of overlapping the figure. Server-side generation
+uses atomic per-account daily/rate limits plus a shared rate and monthly
+character budget. Private server cache entries are pruned after 90 days and
+bounded per locale; the device cache is also size- and count-bounded.
 
 The publishable key is designed for browser use; access is enforced by the SQL
 row-level-security policies. Never put a Supabase secret or service-role key in
@@ -102,9 +127,9 @@ acceptance target.
 - `src/auth`: optional Supabase authentication and offline synchronization
 - `src/ui`: responsive setup, account, figure chooser, player, and acknowledgements views
 
-The scheduler accepts injected clock and random-source interfaces. Future song
-playback and spoken calls can be added behind `RhythmOutput` and
-`AnnouncementOutput` without rewriting selection and timing behavior.
+The scheduler accepts injected clock and random-source interfaces. Spoken calls
+are decoded before a session and scheduled through `AnnouncementOutput` on the
+same Web Audio clock as the rhythm, without changing deterministic figure timing.
 
 ## Audio assets
 

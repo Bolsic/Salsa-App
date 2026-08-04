@@ -11,8 +11,8 @@ import {
 } from '../../src/core'
 
 const figures: Figure[] = [
-  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal', practiceMode: 'rueda' },
-  { id: 'two', name: 'Dile que no', durationEightCounts: 2, selected: true, frequency: 'normal', practiceMode: 'rueda' },
+  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal', practiceMode: 'rueda', spokenText: null, speechLocale: 'es-ES' },
+  { id: 'two', name: 'Dile que no', durationEightCounts: 2, selected: true, frequency: 'normal', practiceMode: 'rueda', spokenText: null, speechLocale: 'es-ES' },
 ]
 
 describe('PracticeEngine', () => {
@@ -157,7 +157,15 @@ function createFixture(
 }
 
 function defaultConfig(bpm = 180, durationMs: number | null = null): PracticeConfig {
-  return { bpm, sessionDurationMs: durationMs, figures, practiceMode: 'rueda', rhythmPattern: 'salsa-three-two', basicGapRange: [1, 3] }
+  return {
+    bpm,
+    sessionDurationMs: durationMs,
+    figures,
+    practiceMode: 'rueda',
+    rhythmPattern: 'salsa-three-two',
+    basicGapRange: [1, 3],
+    spokenCallsEnabled: true,
+  }
 }
 
 function isFigureCall(event: PracticeEvent): event is Extract<PracticeEvent, { type: 'figure-called' }> {

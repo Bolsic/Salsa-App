@@ -1,6 +1,16 @@
 import { expect, test } from '@playwright/test'
 
-test('configures the library and enters practice', async ({ page }) => {
+test('configures the library and enters practice with cached starter speech', async ({ page, request }) => {
+  const sampleResponse = await request.get('/audio/clave.wav')
+  const sampleAudio = await sampleResponse.body()
+  await page.route('**/functions/v1/synthesize-figure', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/octet-stream',
+      headers: { 'X-Speech-Audio-Type': 'audio/mpeg' },
+      body: sampleAudio,
+    })
+  })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Salsa Practice Caller' })).toBeVisible()
   await expect(page.getByText('6 of 6 selected')).toBeVisible()
@@ -12,10 +22,14 @@ test('configures the library and enters practice', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Choose rueda figures' }).click()
   await page.getByRole('button', { name: 'Add figure' }).click()
+  await expect(page.getByLabel('Short call (optional)')).toBeDisabled()
+  await expect(page.getByLabel('Pronunciation language')).toBeDisabled()
+  await expect(page.getByText(/Sign in to add or change a voice/)).toBeVisible()
   await page.getByLabel('Figure name').fill('Setenta')
   await page.getByLabel('Number of eight-counts (1–16)').fill('3')
   await page.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByRole('button', { name: 'Unchoose Setenta' })).toBeVisible()
+  await expect(page.getByText('Cue only · sign in for voice')).toBeVisible()
 
   await page.getByRole('button', { name: 'Unchoose Guapea' }).click()
   await page.getByRole('button', { name: 'Presets' }).click()

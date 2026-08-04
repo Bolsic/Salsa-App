@@ -1,13 +1,17 @@
 import {
+  CALL_HALF_BEAT,
+  HALF_BEATS_PER_EIGHT_COUNT,
   MathRandomSource,
   PracticeEngine,
   halfBeatDurationSeconds,
   type PauseReason,
+  type Figure,
   type PracticeClock,
   type PracticeConfig,
   type PracticeEvent,
   type PracticeSnapshot,
 } from '../core'
+import type { SpeechAudioClip, SpeechPreparationResult, SpeechPromptProvider } from '../speech/types'
 import { WebAudioMixer } from './WebAudioMixer'
 
 const LOOK_AHEAD_MS = 25
@@ -25,9 +29,27 @@ class TimelineClock implements PracticeClock {
   nowMillis(): number { return this.value }
 }
 
+export interface PracticeSessionAudio {
+  readonly currentTime: number
+  prepare(): Promise<void>
+  beginSession(): void
+  hasPreparedAnnouncement(figure: Figure, maxDurationSeconds: number): boolean
+  prepareAnnouncement(figure: Figure, clip: SpeechAudioClip, maxDurationSeconds: number): Promise<boolean>
+  scheduleRhythm(
+    atSeconds: number,
+    snapshot: PracticeSnapshot,
+    musicalHalfBeat: number,
+    config: PracticeConfig,
+  ): void
+  scheduleCue(atSeconds: number): void
+  scheduleAnnouncement(atSeconds: number, figure: Figure): 'speech' | 'fallback'
+  cancel(): void
+  close(): Promise<void>
+}
+
 export class PracticeSessionController {
   private readonly clock = new TimelineClock()
-  private readonly mixer = new WebAudioMixer(() => this.pause('audio-focus-loss'))
+  private readonly mixer: PracticeSessionAudio
   private engine: PracticeEngine | null = null
   private config: PracticeConfig | null = null
   private nextPresentation: Presentation | null = null
@@ -38,10 +60,18 @@ export class PracticeSessionController {
   private animationFrame: number | null = null
   private schedulingComplete = false
   private generation = 0
+  private preparationAbort: AbortController | null = null
 
-  constructor(private readonly onPresentation: (snapshot: PracticeSnapshot, events: PracticeEvent[]) => void) {}
+  constructor(
+    private readonly onPresentation: (snapshot: PracticeSnapshot, events: PracticeEvent[]) => void,
+    private readonly speechPromptProvider: SpeechPromptProvider | null = null,
+    mixer?: PracticeSessionAudio,
+  ) {
+    this.mixer = mixer ?? new WebAudioMixer(() => this.pause('audio-focus-loss'))
+  }
 
-  async start(config: PracticeConfig): Promise<void> {
+  async start(config: PracticeConfig): Promise<SpeechPreparationResult> {
+    this.cancelPreparation()
     this.clearLoops()
     this.generation += 1
     const generation = this.generation
@@ -51,37 +81,48 @@ export class PracticeSessionController {
     const events = this.engine.start()
     this.onPresentation(this.engine.snapshot(), events)
     await this.mixer.prepare()
-    if (generation !== this.generation) return
+    const preparation = await this.prepareAnnouncements(config, generation)
+    if (generation !== this.generation) return { ...preparation, started: false }
+    await this.mixer.prepare()
+    if (generation !== this.generation) return { ...preparation, started: false }
     this.beginAudioTimeline(events)
+    return { ...preparation, started: true }
   }
 
   pause(reason: PauseReason = 'user'): void {
     const engine = this.engine
     if (!engine || !isActive(engine.snapshot())) return
     this.generation += 1
+    this.cancelPreparation()
     this.clearLoops()
     this.mixer.cancel()
     const events = engine.pause(reason)
     this.onPresentation(engine.snapshot(), events)
   }
 
-  async resume(config: PracticeConfig): Promise<void> {
+  async resume(config: PracticeConfig): Promise<SpeechPreparationResult> {
     const engine = this.engine
-    if (!engine || engine.snapshot().phase !== 'paused') return
+    if (!engine || engine.snapshot().phase !== 'paused') return { unavailableFigureIds: [], started: false }
     this.generation += 1
+    this.cancelPreparation()
     const generation = this.generation
     this.config = config
     const events = engine.resume()
     this.onPresentation(engine.snapshot(), events)
     await this.mixer.prepare()
-    if (generation !== this.generation) return
+    const preparation = await this.prepareAnnouncements(config, generation)
+    if (generation !== this.generation) return { ...preparation, started: false }
+    await this.mixer.prepare()
+    if (generation !== this.generation) return { ...preparation, started: false }
     this.beginAudioTimeline(events)
+    return { ...preparation, started: true }
   }
 
   stop(): void {
     const engine = this.engine
     if (!engine) return
     this.generation += 1
+    this.cancelPreparation()
     this.clearLoops()
     this.mixer.cancel()
     const events = engine.stop()
@@ -90,6 +131,7 @@ export class PracticeSessionController {
 
   async dispose(): Promise<void> {
     this.generation += 1
+    this.cancelPreparation()
     this.clearLoops()
     this.engine = null
     await this.mixer.close()
@@ -121,8 +163,10 @@ export class PracticeSessionController {
     while (this.nextPresentation && this.nextTickTime < this.mixer.currentTime + SCHEDULE_HORIZON_SECONDS) {
       const current = this.nextPresentation
       this.mixer.scheduleRhythm(current.atSeconds, current.snapshot, this.musicalHalfBeat, config)
-      if (current.events.some((event) => event.type === 'figure-called')) {
-        this.mixer.scheduleCue(current.atSeconds)
+      const announcement = current.events.find((event) => event.type === 'figure-called')
+      if (announcement?.type === 'figure-called') {
+        if (config.spokenCallsEnabled) this.mixer.scheduleAnnouncement(current.atSeconds, announcement.figure)
+        else this.mixer.scheduleCue(current.atSeconds)
       }
       this.presentationQueue.push(current)
 
@@ -177,13 +221,63 @@ export class PracticeSessionController {
     this.schedulingComplete = false
   }
 
+  private async prepareAnnouncements(
+    config: PracticeConfig,
+    generation: number,
+  ): Promise<Pick<SpeechPreparationResult, 'unavailableFigureIds'>> {
+    if (!config.spokenCallsEnabled) return { unavailableFigureIds: [] }
+    const selectedFigures = uniqueSelectedFigures(config.figures)
+    if (!this.speechPromptProvider) return { unavailableFigureIds: selectedFigures.map((figure) => figure.id) }
+
+    const controller = new AbortController()
+    this.preparationAbort = controller
+    const unavailableFigureIds: string[] = []
+    const maxDurationSeconds = speechLeadTimeSeconds(config.bpm)
+
+    for (const figure of selectedFigures) {
+      if (generation !== this.generation || controller.signal.aborted) break
+      if (this.mixer.hasPreparedAnnouncement(figure, maxDurationSeconds)) continue
+
+      try {
+        const clip = await this.speechPromptProvider.getPrompt(figure, controller.signal)
+        if (generation !== this.generation || controller.signal.aborted) break
+        if (!clip || !await this.mixer.prepareAnnouncement(figure, clip, maxDurationSeconds)) {
+          unavailableFigureIds.push(figure.id)
+        }
+      } catch {
+        if (controller.signal.aborted || generation !== this.generation) break
+        unavailableFigureIds.push(figure.id)
+      }
+    }
+
+    if (this.preparationAbort === controller) this.preparationAbort = null
+    return { unavailableFigureIds }
+  }
+
+  private cancelPreparation(): void {
+    this.preparationAbort?.abort()
+    this.preparationAbort = null
+  }
+
   private requireEngine(): PracticeEngine {
     if (!this.engine) throw new Error('Practice has not started.')
     return this.engine
   }
 }
 
+/** Time from the call on count 4-and to the following count 1. */
+export function speechLeadTimeSeconds(bpm: number): number {
+  return (HALF_BEATS_PER_EIGHT_COUNT - CALL_HALF_BEAT) * halfBeatDurationSeconds(bpm)
+}
+
+function uniqueSelectedFigures(figures: readonly Figure[]): Figure[] {
+  const unique = new Map<string, Figure>()
+  for (const figure of figures) {
+    if (figure.selected && !unique.has(figure.id)) unique.set(figure.id, figure)
+  }
+  return [...unique.values()]
+}
+
 function isActive(snapshot: PracticeSnapshot): boolean {
   return snapshot.phase === 'count-in' || snapshot.phase === 'basic' || snapshot.phase === 'figure'
 }
-

@@ -10,7 +10,7 @@ test('configures the library and enters practice', async ({ page }) => {
   await page.getByRole('button', { name: 'Metronome' }).click()
   await expect(page.getByRole('button', { name: 'Metronome' })).toHaveAttribute('aria-pressed', 'true')
 
-  await page.getByRole('button', { name: 'Choose figures' }).click()
+  await page.getByRole('button', { name: 'Choose rueda figures' }).click()
   await page.getByRole('button', { name: 'Add figure' }).click()
   await page.getByLabel('Figure name').fill('Setenta')
   await page.getByLabel('Number of eight-counts (1–16)').fill('3')
@@ -42,6 +42,36 @@ test('configures the library and enters practice', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Paused' })).toBeVisible()
   await page.getByRole('button', { name: 'Resume' }).click()
   await expect(page.getByRole('heading', { name: 'Get ready' })).toBeVisible()
+})
+
+test('keeps Rueda and Solo figures and presets isolated', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Rueda', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('6 of 6 selected')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Solo', exact: true }).click()
+  await expect(page.getByText('3 of 3 selected')).toBeVisible()
+  await page.getByRole('button', { name: 'Choose solo figures' }).click()
+  await expect(page.getByRole('heading', { name: 'Solo figures' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Unchoose Echo' })).toBeVisible()
+  await page.getByRole('button', { name: 'Unchoose Echo' }).click()
+  await page.getByRole('button', { name: 'Presets' }).click()
+  await expect(page.getByRole('dialog', { name: 'Solo presets' })).toBeVisible()
+  await page.getByRole('button', { name: 'Create preset' }).click()
+  await page.getByLabel('Preset name').fill('Focused')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await page.getByRole('button', { name: 'Presets' }).click()
+  await page.getByRole('button', { name: 'Apply preset Focused' }).click()
+  await page.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByText('2 of 3 selected')).toBeVisible()
+  await expect(page.getByText('Preset: Focused')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Rueda', exact: true }).click()
+  await expect(page.getByText('6 of 6 selected')).toBeVisible()
+  await expect(page.getByText('Preset: Focused')).not.toBeVisible()
+  await page.getByRole('button', { name: 'Choose rueda figures' }).click()
+  await expect(page.getByRole('button', { name: 'Unchoose Enchufla', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Echo/ })).toHaveCount(0)
 })
 
 test('keeps the app shell available after going offline', async ({ page, context, browserName }) => {

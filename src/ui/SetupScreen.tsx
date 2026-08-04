@@ -1,4 +1,4 @@
-import type { RhythmPattern } from '../core'
+import type { PracticeMode, RhythmPattern } from '../core'
 import type { SessionPreferences } from '../data'
 
 const DURATIONS: readonly [number | null, string][] = [
@@ -11,6 +11,7 @@ const DURATIONS: readonly [number | null, string][] = [
 
 interface SetupScreenProps {
   preferences: SessionPreferences
+  practiceMode: PracticeMode
   selectedCount: number
   totalCount: number
   activePresetName: string | null
@@ -19,6 +20,7 @@ interface SetupScreenProps {
   onBpmChange: (bpm: number) => void
   onDurationChange: (duration: number | null) => void
   onRhythmChange: (pattern: RhythmPattern) => void
+  onPracticeModeChange: (mode: PracticeMode) => void
   onOpenChooser: () => void
   onOpenAcknowledgements: () => void
   onOpenAccount: () => void
@@ -37,6 +39,23 @@ export function SetupScreen(props: SetupScreenProps) {
         </div>
       </header>
       <p className="intro">Set the rhythm, pick your figures, and let the caller guide your practice.</p>
+
+      <section className="setting-card" aria-labelledby="practice-type-heading">
+        <h2 id="practice-type-heading">Practice type</h2>
+        <div className="segmented two-options">
+          {([['rueda', 'Rueda'], ['solo', 'Solo']] as const).map(([value, label]) => (
+            <button
+              type="button"
+              className={props.practiceMode === value ? 'selected' : ''}
+              aria-pressed={props.practiceMode === value}
+              onClick={() => props.onPracticeModeChange(value)}
+              key={value}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </section>
 
       <section className="setting-card" aria-labelledby="tempo-heading">
         <div className="setting-heading">
@@ -94,11 +113,11 @@ export function SetupScreen(props: SetupScreenProps) {
 
       <section className="setting-card figures-summary" aria-labelledby="figures-heading">
         <div>
-          <h2 id="figures-heading">Figures</h2>
+          <h2 id="figures-heading">{modeLabel(props.practiceMode)} figures</h2>
           <p><strong>{props.selectedCount}</strong> of {props.totalCount} selected</p>
           {props.activePresetName && <p className="active-preset-name">Preset: {props.activePresetName}</p>}
         </div>
-        <button className="text-button" type="button" onClick={props.onOpenChooser}>Choose figures</button>
+        <button className="text-button" type="button" onClick={props.onOpenChooser}>Choose {props.practiceMode} figures</button>
       </section>
 
       <button className="primary-button start-button" type="button" onClick={props.onStart} disabled={props.selectedCount === 0}>
@@ -113,4 +132,8 @@ export function SetupScreen(props: SetupScreenProps) {
       </footer>
     </main>
   )
+}
+
+function modeLabel(mode: PracticeMode): string {
+  return mode === 'rueda' ? 'Rueda' : 'Solo'
 }

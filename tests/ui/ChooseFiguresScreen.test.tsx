@@ -5,11 +5,11 @@ import type { Figure, FigurePreset } from '../../src/core'
 import { ChooseFiguresScreen } from '../../src/ui'
 
 const figures: Figure[] = [
-  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal' },
-  { id: 'two', name: 'Vacílala', durationEightCounts: 2, selected: false, frequency: 'normal' },
+  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal', practiceMode: 'rueda' },
+  { id: 'two', name: 'Vacílala', durationEightCounts: 2, selected: false, frequency: 'normal', practiceMode: 'rueda' },
 ]
 const presets: FigurePreset[] = [
-  { id: 'all', name: 'All figures', figureIds: ['one', 'two'] },
+  { id: 'all', name: 'All figures', figureIds: ['one', 'two'], practiceMode: 'rueda' },
 ]
 
 describe('ChooseFiguresScreen', () => {
@@ -47,7 +47,7 @@ describe('ChooseFiguresScreen', () => {
     await user.click(screen.getByRole('button', { name: 'Presets' }))
     await user.click(screen.getByRole('button', { name: 'Apply preset All figures' }))
     expect(onApplyPreset).toHaveBeenCalledWith(presets[0])
-    expect(screen.queryByRole('dialog', { name: 'Presets' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Rueda presets' })).not.toBeInTheDocument()
   })
 
   it('creates a named preset from the current chosen figures and validates duplicate names', async () => {
@@ -67,20 +67,20 @@ describe('ChooseFiguresScreen', () => {
 })
 
 function renderChooser(overrides: Partial<React.ComponentProps<typeof ChooseFiguresScreen>> = {}) {
-  render(
-    <ChooseFiguresScreen
-      figures={figures}
-      presets={presets}
-      activePresetId={null}
-      onDone={vi.fn()}
-      onToggle={vi.fn()}
-      onSaveFigure={vi.fn(async () => true)}
-      onDeleteFigure={vi.fn()}
-      onRestore={vi.fn()}
-      onApplyPreset={vi.fn()}
-      onSavePreset={vi.fn(async () => true)}
-      onDeletePreset={vi.fn()}
-      {...overrides}
-    />,
-  )
+  const props: React.ComponentProps<typeof ChooseFiguresScreen> = {
+    practiceMode: 'rueda',
+    figures,
+    presets,
+    activePresetId: null,
+    onDone: vi.fn(),
+    onToggle: vi.fn(),
+    onSaveFigure: vi.fn(async () => true),
+    onDeleteFigure: vi.fn(),
+    onRestore: vi.fn(),
+    onApplyPreset: vi.fn(),
+    onSavePreset: vi.fn(async () => true),
+    onDeletePreset: vi.fn(),
+    ...overrides,
+  }
+  render(<ChooseFiguresScreen {...props} />)
 }

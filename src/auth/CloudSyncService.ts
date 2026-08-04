@@ -1,13 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { Figure, FigurePreset, FrequencyLevel, RhythmPattern } from '../core'
+import type { Figure, FigurePreset, FrequencyLevel, PracticeMode, RhythmPattern } from '../core'
 import {
   deleteSyncOperation,
   enqueuePracticeDataSync,
+  enqueuePracticeModeSync,
   enqueueSettingsSync,
   getPracticeData,
+  getPracticeMode,
   getPreferences,
   listSyncOperations,
   replacePracticeData,
+  savePracticeMode,
   savePreferences,
   type PracticeDataSnapshot,
   type SalsaDatabase,
@@ -31,6 +34,8 @@ interface RemoteSettings {
   duration_ms: number | null
   rhythm_pattern: string
   active_preset_id: string | null
+  active_solo_preset_id: string | null
+  active_practice_mode: string
 }
 
 interface RemotePreset {
@@ -60,35 +65,47 @@ export class CloudSyncService {
     this.onStatus('syncing')
     try {
       await this.flush()
-      const [settingsResult, figuresResult, presetsResult] = await Promise.all([
-        this.client.from('account_settings').select('bpm,duration_ms,rhythm_pattern,active_preset_id').eq('user_id', this.userId).maybeSingle(),
+      const [settingsResult, figuresResult, presetsResult, soloFiguresResult, soloPresetsResult] = await Promise.all([
+        this.client.from('account_settings').select('bpm,duration_ms,rhythm_pattern,active_preset_id,active_solo_preset_id,active_practice_mode').eq('user_id', this.userId).maybeSingle(),
         this.client.from('user_figures').select('id,name,duration_eight_counts,selected,frequency,sort_order').eq('user_id', this.userId).order('sort_order'),
         this.client.from('user_figure_presets').select('id,name,figure_ids,sort_order').eq('user_id', this.userId).order('sort_order'),
+        this.client.from('user_solo_figures').select('id,name,duration_eight_counts,selected,frequency,sort_order').eq('user_id', this.userId).order('sort_order'),
+        this.client.from('user_solo_figure_presets').select('id,name,figure_ids,sort_order').eq('user_id', this.userId).order('sort_order'),
       ])
       if (settingsResult.error) throw settingsResult.error
       if (figuresResult.error) throw figuresResult.error
       if (presetsResult.error) throw presetsResult.error
+      if (soloFiguresResult.error) throw soloFiguresResult.error
+      if (soloPresetsResult.error) throw soloPresetsResult.error
 
       if (settingsResult.data) {
-        const figures = ((figuresResult.data ?? []) as RemoteFigure[]).map(fromRemoteFigure)
-        const presets = ((presetsResult.data ?? []) as RemotePreset[]).map(fromRemotePreset)
         const settings = settingsResult.data as RemoteSettings
-        await replacePracticeData(figures, presets, { activePresetId: settings.active_preset_id }, this.accountDatabase)
+        await replacePracticeData({
+          rueda: {
+            figures: ((figuresResult.data ?? []) as RemoteFigure[]).map((record) => fromRemoteFigure(record, 'rueda')),
+            presets: ((presetsResult.data ?? []) as RemotePreset[]).map((record) => fromRemotePreset(record, 'rueda')),
+            selection: { activePresetId: settings.active_preset_id },
+          },
+          solo: {
+            figures: ((soloFiguresResult.data ?? []) as RemoteFigure[]).map((record) => fromRemoteFigure(record, 'solo')),
+            presets: ((soloPresetsResult.data ?? []) as RemotePreset[]).map((record) => fromRemotePreset(record, 'solo')),
+            selection: { activePresetId: settings.active_solo_preset_id },
+          },
+        }, this.accountDatabase)
         await savePreferences(fromRemoteSettings(settings), this.accountDatabase)
+        await savePracticeMode(validPracticeMode(settings.active_practice_mode), this.accountDatabase)
       } else {
-        const [guestPracticeData, guestPreferences] = await Promise.all([
+        const [guestPracticeData, guestPreferences, guestPracticeMode] = await Promise.all([
           getPracticeData(guestDatabase),
           getPreferences(guestDatabase),
+          getPracticeMode(guestDatabase),
         ])
-        await replacePracticeData(
-          guestPracticeData.figures,
-          guestPracticeData.presets,
-          guestPracticeData.selection,
-          this.accountDatabase,
-        )
+        await replacePracticeData(guestPracticeData, this.accountDatabase)
         await savePreferences(guestPreferences, this.accountDatabase)
+        await savePracticeMode(guestPracticeMode, this.accountDatabase)
         await enqueuePracticeDataSync(guestPracticeData, this.accountDatabase)
         await enqueueSettingsSync(guestPreferences, this.accountDatabase)
+        await enqueuePracticeModeSync(guestPracticeMode, this.accountDatabase)
         await this.flush()
       }
       this.onStatus('synced')
@@ -102,8 +119,11 @@ export class CloudSyncService {
     const current = await getPracticeData(this.accountDatabase)
     await enqueuePracticeDataSync({
       ...current,
-      figures: figures.map((figure) => ({ ...figure })),
-      selection: { activePresetId: null },
+      rueda: {
+        ...current.rueda,
+        figures: figures.map((figure) => ({ ...figure, practiceMode: 'rueda' })),
+        selection: { activePresetId: null },
+      },
     }, this.accountDatabase)
     await this.flushWhenOnline()
   }
@@ -115,6 +135,11 @@ export class CloudSyncService {
 
   async queueSettings(preferences: SessionPreferences): Promise<void> {
     await enqueueSettingsSync(preferences, this.accountDatabase)
+    await this.flushWhenOnline()
+  }
+
+  async queuePracticeMode(mode: PracticeMode): Promise<void> {
+    await enqueuePracticeModeSync(mode, this.accountDatabase)
     await this.flushWhenOnline()
   }
 
@@ -177,6 +202,26 @@ export class CloudSyncService {
       if (error) throw error
       return
     }
+    if (operation.type === 'practice-modes-replace') {
+      const { error } = await this.client.rpc('replace_user_practice_modes', {
+        p_rueda_figures: operation.payload.rueda.figures.map((figure, sortOrder) => toRemoteFigure(figure, sortOrder)),
+        p_rueda_presets: operation.payload.rueda.presets.map((preset, sortOrder) => toRemotePreset(preset, sortOrder)),
+        p_rueda_active_preset_id: operation.payload.rueda.selection.activePresetId,
+        p_solo_figures: operation.payload.solo.figures.map((figure, sortOrder) => toRemoteFigure(figure, sortOrder)),
+        p_solo_presets: operation.payload.solo.presets.map((preset, sortOrder) => toRemotePreset(preset, sortOrder)),
+        p_solo_active_preset_id: operation.payload.solo.selection.activePresetId,
+      })
+      if (error) throw error
+      return
+    }
+    if (operation.type === 'practice-mode-replace') {
+      const { error } = await this.client.from('account_settings').upsert({
+        user_id: this.userId,
+        active_practice_mode: operation.payload,
+      }, { onConflict: 'user_id' })
+      if (error) throw error
+      return
+    }
     const preferences = operation.payload
     const { error } = await this.client.from('account_settings').upsert({
       user_id: this.userId,
@@ -208,21 +253,23 @@ function toRemoteFigure(figure: Figure, sortOrder: number) {
   }
 }
 
-function fromRemoteFigure(record: RemoteFigure): Figure {
+function fromRemoteFigure(record: RemoteFigure, practiceMode: PracticeMode): Figure {
   return {
     id: record.id,
     name: record.name,
     durationEightCounts: Math.min(16, Math.max(1, Math.round(record.duration_eight_counts))),
     selected: record.selected,
     frequency: validFrequency(record.frequency),
+    practiceMode,
   }
 }
 
-function fromRemotePreset(record: RemotePreset): FigurePreset {
+function fromRemotePreset(record: RemotePreset, practiceMode: PracticeMode): FigurePreset {
   return {
     id: record.id,
     name: record.name,
     figureIds: Array.isArray(record.figure_ids) ? record.figure_ids.filter((id): id is string => typeof id === 'string') : [],
+    practiceMode,
   }
 }
 
@@ -241,6 +288,10 @@ function validFrequency(value: string): FrequencyLevel {
 function validRhythm(value: string): RhythmPattern {
   if (value === 'metronome' || value === 'salsa-two-three') return value
   return 'salsa-three-two'
+}
+
+function validPracticeMode(value: string): PracticeMode {
+  return value === 'solo' ? 'solo' : 'rueda'
 }
 
 function errorMessage(error: unknown): string {

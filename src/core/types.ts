@@ -1,5 +1,6 @@
 export type FrequencyLevel = 'rare' | 'normal' | 'frequent'
 export type RhythmPattern = 'salsa-two-three' | 'salsa-three-two' | 'metronome'
+export type PracticeMode = 'rueda' | 'solo'
 export type PauseReason = 'user' | 'background' | 'audio-focus-loss'
 export type CompletionReason = 'timer' | 'user'
 export type EnginePhase = 'idle' | 'count-in' | 'basic' | 'figure' | 'paused' | 'completed'
@@ -10,18 +11,21 @@ export interface Figure {
   durationEightCounts: number
   selected: boolean
   frequency: FrequencyLevel
+  practiceMode: PracticeMode
 }
 
 export interface FigurePreset {
   id: string
   name: string
   figureIds: string[]
+  practiceMode: PracticeMode
 }
 
 export interface PracticeConfig {
   bpm: number
   sessionDurationMs: number | null
   figures: Figure[]
+  practiceMode: PracticeMode
   rhythmPattern: RhythmPattern
   basicGapRange: readonly [number, number]
 }
@@ -86,6 +90,9 @@ export function validatePracticeConfig(config: PracticeConfig): void {
   }
   if (!config.figures.some((figure) => figure.selected)) {
     throw new Error('Select at least one figure before starting.')
+  }
+  if (config.figures.some((figure) => figure.practiceMode !== config.practiceMode)) {
+    throw new Error('Practice figures must belong to the selected practice type.')
   }
   const [minimum, maximum] = config.basicGapRange
   if (!Number.isInteger(minimum) || !Number.isInteger(maximum) || minimum < 1 || maximum < minimum) {

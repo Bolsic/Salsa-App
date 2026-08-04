@@ -13,24 +13,25 @@ import {
   updatePassword,
   type SyncStatus,
 } from './auth'
-import type { Figure, FigurePreset, PracticeConfig, PracticeSnapshot, RhythmPattern } from './core'
+import type { PracticeConfig, PracticeMode, PracticeSnapshot, RhythmPattern } from './core'
 import {
   DEFAULT_PREFERENCES,
-  DEFAULT_SELECTION_STATE,
+  DEFAULT_PRACTICE_MODE,
   applyPreset,
   database,
   deleteFigure,
   deletePreset,
   getPracticeData,
+  getPracticeMode,
   getPreferences,
   initializeDatabase,
   restoreStarterFigures,
   saveFigure,
   savePreset,
   savePreferences,
+  savePracticeMode,
   SalsaDatabase,
   setFigureSelected,
-  type FigureSelectionState,
   type PracticeDataSnapshot,
   type SessionPreferences,
 } from './data'
@@ -47,9 +48,8 @@ interface BeforeInstallPromptEvent extends Event {
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('setup')
-  const [figures, setFigures] = useState<Figure[]>([])
-  const [presets, setPresets] = useState<FigurePreset[]>([])
-  const [selection, setSelection] = useState<FigureSelectionState>(DEFAULT_SELECTION_STATE)
+  const [practiceData, setPracticeData] = useState<PracticeDataSnapshot>(() => emptyPracticeData())
+  const [practiceMode, setPracticeMode] = useState<PracticeMode>(DEFAULT_PRACTICE_MODE)
   const [preferences, setPreferences] = useState<SessionPreferences>(DEFAULT_PREFERENCES)
   const [snapshot, setSnapshot] = useState<PracticeSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
@@ -66,6 +66,7 @@ export default function App() {
   const activeDatabase = useRef<SalsaDatabase>(database)
   const activeSync = useRef<CloudSyncService | null>(null)
 
+  const { figures, presets, selection } = practiceData[practiceMode]
   const selectedCount = useMemo(() => figures.filter((figure) => figure.selected).length, [figures])
   const activePresetName = useMemo(
     () => presets.find((preset) => preset.id === selection.activePresetId)?.name ?? null,
@@ -79,9 +80,7 @@ export default function App() {
 
   const refreshPracticeData = useCallback(async (db = activeDatabase.current) => {
     const next = await getPracticeData(db)
-    setFigures(next.figures)
-    setPresets(next.presets)
-    setSelection(next.selection)
+    setPracticeData(next)
     return next
   }, [])
 
@@ -142,12 +141,15 @@ export default function App() {
             // The account's isolated local cache remains usable when cloud sync fails.
           }
         }
-        const [storedPracticeData, storedPreferences] = await Promise.all([getPracticeData(db), getPreferences(db)])
+        const [storedPracticeData, storedPreferences, storedPracticeMode] = await Promise.all([
+          getPracticeData(db),
+          getPreferences(db),
+          getPracticeMode(db),
+        ])
         if (!cancelled) {
-          setFigures(storedPracticeData.figures)
-          setPresets(storedPracticeData.presets)
-          setSelection(storedPracticeData.selection)
+          setPracticeData(storedPracticeData)
           setPreferences(storedPreferences)
+          setPracticeMode(storedPracticeMode)
         }
       } catch (error) {
         if (!cancelled) reportError(error)
@@ -213,11 +215,14 @@ export default function App() {
       const db = activeDatabase.current
       if (!sync) return
       void sync.refreshFromCloud().then(async () => {
-        const [nextPracticeData, nextPreferences] = await Promise.all([getPracticeData(db), getPreferences(db)])
-        setFigures(nextPracticeData.figures)
-        setPresets(nextPracticeData.presets)
-        setSelection(nextPracticeData.selection)
+        const [nextPracticeData, nextPreferences, nextPracticeMode] = await Promise.all([
+          getPracticeData(db),
+          getPreferences(db),
+          getPracticeMode(db),
+        ])
+        setPracticeData(nextPracticeData)
         setPreferences(nextPreferences)
+        setPracticeMode(nextPracticeMode)
       }).catch(reportError)
     }
     const syncWhenVisible = () => { if (document.visibilityState === 'visible') synchronize() }
@@ -242,13 +247,22 @@ export default function App() {
       .catch(reportError)
   }, [reportError])
 
+  const updatePracticeMode = useCallback((next: PracticeMode) => {
+    setPracticeMode(next)
+    const db = activeDatabase.current
+    void savePracticeMode(next, db)
+      .then(() => activeSync.current?.queuePracticeMode(next))
+      .catch(reportError)
+  }, [reportError])
+
   const config = useCallback((): PracticeConfig => ({
     bpm: preferences.bpm,
     sessionDurationMs: preferences.durationMs,
     figures,
+    practiceMode,
     rhythmPattern: preferences.rhythmPattern,
     basicGapRange: [1, 3],
-  }), [figures, preferences])
+  }), [figures, practiceMode, preferences])
 
   const acquireWakeLock = useCallback(async () => {
     const result = await requestPracticeWakeLock()
@@ -325,7 +339,7 @@ export default function App() {
         durationEightCounts,
         selected: existing?.selected,
         frequency: existing?.frequency,
-      }, db)
+      }, practiceMode, db)
       await refreshAndSyncPracticeData(db)
       return true
     } catch (error) {
@@ -338,8 +352,8 @@ export default function App() {
     try {
       const db = activeDatabase.current
       const wasActive = id !== null && selection.activePresetId === id
-      const preset = await savePreset({ id: id ?? undefined, name, figureIds }, db)
-      if (wasActive) await applyPreset(preset.id, db)
+      const preset = await savePreset({ id: id ?? undefined, name, figureIds }, practiceMode, db)
+      if (wasActive) await applyPreset(preset.id, practiceMode, db)
       await refreshAndSyncPracticeData(db)
       return true
     } catch (error) {
@@ -357,6 +371,7 @@ export default function App() {
       {screen === 'setup' && (
         <SetupScreen
           preferences={preferences}
+          practiceMode={practiceMode}
           selectedCount={selectedCount}
           totalCount={figures.length}
           activePresetName={activePresetName}
@@ -365,6 +380,7 @@ export default function App() {
           onBpmChange={(bpm) => updatePreferences({ ...preferences, bpm })}
           onDurationChange={(durationMs) => updatePreferences({ ...preferences, durationMs })}
           onRhythmChange={(rhythmPattern: RhythmPattern) => updatePreferences({ ...preferences, rhythmPattern })}
+          onPracticeModeChange={updatePracticeMode}
           onOpenChooser={() => setScreen('chooser')}
           onOpenAcknowledgements={() => setScreen('acknowledgements')}
           onOpenAccount={() => setScreen('account')}
@@ -379,31 +395,32 @@ export default function App() {
         <ChooseFiguresScreen
           figures={figures}
           presets={presets}
+          practiceMode={practiceMode}
           activePresetId={selection.activePresetId}
           onDone={() => setScreen('setup')}
           onToggle={(figure, selected) => {
             const db = activeDatabase.current
-            void setFigureSelected(figure.id, selected, db)
+            void setFigureSelected(figure.id, selected, practiceMode, db)
               .then(() => refreshAndSyncPracticeData(db))
               .catch(reportError)
           }}
           onSaveFigure={persistFigure}
           onDeleteFigure={(figure) => {
             const db = activeDatabase.current
-            void deleteFigure(figure.id, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
+            void deleteFigure(figure.id, practiceMode, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
           }}
           onRestore={() => {
             const db = activeDatabase.current
-            void restoreStarterFigures(db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
+            void restoreStarterFigures(practiceMode, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
           }}
           onApplyPreset={(preset) => {
             const db = activeDatabase.current
-            void applyPreset(preset.id, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
+            void applyPreset(preset.id, practiceMode, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
           }}
           onSavePreset={persistPreset}
           onDeletePreset={(preset) => {
             const db = activeDatabase.current
-            void deletePreset(preset.id, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
+            void deletePreset(preset.id, practiceMode, db).then(() => refreshAndSyncPracticeData(db)).catch(reportError)
           }}
         />
       )}
@@ -411,6 +428,7 @@ export default function App() {
       {screen === 'practice' && (
         <PracticeScreen
           snapshot={snapshot}
+          practiceMode={practiceMode}
           bpm={preferences.bpm}
           durationMs={preferences.durationMs}
           wakeWarning={wakeWarning}
@@ -443,11 +461,14 @@ export default function App() {
             if (!sync) return
             await sync.refreshFromCloud()
             const db = activeDatabase.current
-            const [nextPracticeData, nextPreferences] = await Promise.all([getPracticeData(db), getPreferences(db)])
-            setFigures(nextPracticeData.figures)
-            setPresets(nextPracticeData.presets)
-            setSelection(nextPracticeData.selection)
+            const [nextPracticeData, nextPreferences, nextPracticeMode] = await Promise.all([
+              getPracticeData(db),
+              getPreferences(db),
+              getPracticeMode(db),
+            ])
+            setPracticeData(nextPracticeData)
             setPreferences(nextPreferences)
+            setPracticeMode(nextPracticeMode)
           }}
         />
       )}
@@ -467,4 +488,11 @@ export default function App() {
       )}
     </div>
   )
+}
+
+function emptyPracticeData(): PracticeDataSnapshot {
+  return {
+    rueda: { figures: [], presets: [], selection: { activePresetId: null } },
+    solo: { figures: [], presets: [], selection: { activePresetId: null } },
+  }
 }

@@ -93,6 +93,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); min-height: 32px
 }
 .chip.selected, .segmented button.selected { border-color: var(--accent); color: var(--accent-ink); background: var(--accent); font-weight: 800; }
 .segmented { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.segmented.two-options { grid-template-columns: repeat(2, 1fr); }
 .segmented button { padding-inline: 8px; }
 
 .figures-summary { display: flex; align-items: center; justify-content: space-between; }

@@ -5,7 +5,7 @@ test('configures the library and enters practice', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Salsa Practice Caller' })).toBeVisible()
   await expect(page.getByText('6 of 6 selected')).toBeVisible()
   await page.getByRole('button', { name: 'Sign in (optional)' }).click()
-  await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible()
   await page.getByRole('button', { name: /Continue (?:as guest|without an account)/ }).click()
   await page.getByRole('button', { name: 'Metronome' }).click()
   await expect(page.getByRole('button', { name: 'Metronome' })).toHaveAttribute('aria-pressed', 'true')

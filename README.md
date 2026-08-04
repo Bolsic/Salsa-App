@@ -10,7 +10,8 @@ counts 4 and 5 of the preceding basic eight-count.
 - Mobile-first React and TypeScript progressive web app
 - Adjustable 80–240 BPM salsa or accented metronome rhythm scheduled on one Web Audio timeline
 - Four-beat count-in and random 1–3 eight-count basic gaps
-- Unified figure chooser with editable figures and reusable named presets
+- Separate Rueda and Solo figure libraries, each with editable figures and reusable named presets
+- Seeded Solo figures: Echo, Son, and Cumbia, each lasting two eight-counts
 - Optional email/password accounts for cloud backup and cross-device synchronization
 - 5, 10, 15, and 30-minute or open-ended sessions
 - Pause on backgrounding, screen lock, or unexpected audio interruption
@@ -63,8 +64,8 @@ production build uses `/Salsa-App/` as its base path.
 
 1. Create a Supabase project and run the files in `supabase/migrations` in
    timestamp order in its SQL Editor (or apply them with the Supabase CLI).
-   Existing projects must apply `20260803143000_figure_presets.sql` before
-   deploying the preset-enabled frontend.
+   Existing projects must apply `20260804120000_practice_modes.sql` after the
+   earlier migrations and before deploying the practice-mode frontend.
 2. Keep email/password authentication and email confirmation enabled. Set the
    Auth Site URL to `https://bolsic.github.io/Salsa-App/` and add that URL plus
    its `?reset-password=1` form to the allowed redirect URLs.
@@ -75,9 +76,10 @@ The publishable key is designed for browser use; access is enforced by the SQL
 row-level-security policies. Never put a Supabase secret or service-role key in
 the repository, GitHub variables, or frontend environment files.
 
-Guests retain a separate local library and can use every practice feature. On
-first registration, guest figures, presets, active selection, and settings
-become the initial account data.
+Guests retain separate local Rueda and Solo libraries and can use every practice
+feature. On first registration, both figure libraries, their mode-specific
+presets and active selections, the active practice type, and shared session
+settings become the initial account data.
 Signed-in users have an isolated per-account offline cache; changes are queued
 while offline and synchronized after reconnecting. Signing out returns to the
 unchanged guest library.

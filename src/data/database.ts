@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie'
-import type { Figure, FigurePreset, RhythmPattern } from '../core'
+import type { Figure, FigurePreset, PracticeMode, RhythmPattern } from '../core'
 import { validateFigure } from '../core'
 
 export interface SessionPreferences {
@@ -12,10 +12,15 @@ export interface FigureSelectionState {
   activePresetId: string | null
 }
 
-export interface PracticeDataSnapshot {
+export interface PracticeLibrarySnapshot {
   figures: Figure[]
   presets: FigurePreset[]
   selection: FigureSelectionState
+}
+
+export interface PracticeDataSnapshot {
+  rueda: PracticeLibrarySnapshot
+  solo: PracticeLibrarySnapshot
 }
 
 type LegacySessionPreferences = Partial<SessionPreferences> & {
@@ -37,15 +42,28 @@ interface SessionSettingRecord {
 }
 
 interface SelectionSettingRecord {
-  key: 'figure-selection'
+  key: 'figure-selection' | 'solo-figure-selection'
   value: FigureSelectionState
 }
 
-type SettingRecord = SessionSettingRecord | SelectionSettingRecord
+interface PracticeModeSettingRecord {
+  key: 'practice-mode'
+  value: PracticeMode
+}
+
+type SettingRecord = SessionSettingRecord | SelectionSettingRecord | PracticeModeSettingRecord
+
+interface LegacyPracticeDataSnapshot {
+  figures: Figure[]
+  presets: FigurePreset[]
+  selection: FigureSelectionState
+}
 
 export type SyncOperation =
   | { id: string; type: 'library-replace'; payload: Figure[]; createdAt: number }
-  | { id: string; type: 'practice-data-replace'; payload: PracticeDataSnapshot; createdAt: number }
+  | { id: string; type: 'practice-data-replace'; payload: LegacyPracticeDataSnapshot; createdAt: number }
+  | { id: string; type: 'practice-modes-replace'; payload: PracticeDataSnapshot; createdAt: number }
+  | { id: string; type: 'practice-mode-replace'; payload: PracticeMode; createdAt: number }
   | { id: string; type: 'settings-replace'; payload: SessionPreferences; createdAt: number }
 
 export const DEFAULT_PREFERENCES: SessionPreferences = {
@@ -54,22 +72,32 @@ export const DEFAULT_PREFERENCES: SessionPreferences = {
   rhythmPattern: 'salsa-three-two',
 }
 
+export const DEFAULT_PRACTICE_MODE: PracticeMode = 'rueda'
 export const DEFAULT_SELECTION_STATE: FigureSelectionState = { activePresetId: null }
 
 export const STARTER_FIGURES: readonly Figure[] = [
-  starter('starter-guapea', 'Guapea'),
-  starter('starter-dile-que-no', 'Dile que no'),
-  starter('starter-enchufla', 'Enchufla'),
-  starter('starter-vacilala', 'Vacílala'),
-  starter('starter-exhibela', 'Exhibela'),
-  starter('starter-enchufla-doble', 'Enchufla doble', 2),
+  starter('starter-guapea', 'Guapea', 1, 'rueda'),
+  starter('starter-dile-que-no', 'Dile que no', 1, 'rueda'),
+  starter('starter-enchufla', 'Enchufla', 1, 'rueda'),
+  starter('starter-vacilala', 'Vacílala', 1, 'rueda'),
+  starter('starter-exhibela', 'Exhibela', 1, 'rueda'),
+  starter('starter-enchufla-doble', 'Enchufla doble', 2, 'rueda'),
+]
+
+export const SOLO_STARTER_FIGURES: readonly Figure[] = [
+  starter('starter-solo-echo', 'Echo', 2, 'solo'),
+  starter('starter-solo-son', 'Son', 2, 'solo'),
+  starter('starter-solo-cumbia', 'Cumbia', 2, 'solo'),
 ]
 
 export const ALL_FIGURES_PRESET_ID = 'starter-all-figures-preset'
+export const ALL_SOLO_FIGURES_PRESET_ID = 'starter-all-solo-figures-preset'
 
 export class SalsaDatabase extends Dexie {
   figures!: Table<FigureRecord, string>
   presets!: Table<FigurePresetRecord, string>
+  soloFigures!: Table<FigureRecord, string>
+  soloPresets!: Table<FigurePresetRecord, string>
   settings!: Table<SettingRecord, string>
   syncOperations!: Table<SyncOperation, string>
 
@@ -86,10 +114,7 @@ export class SalsaDatabase extends Dexie {
       const settings = transaction.table<SettingRecord, string>('settings')
       const record = await settings.get('session') as SessionSettingRecord | undefined
       if (record) {
-        await settings.put({
-          key: 'session',
-          value: sanitizePreferences(record.value as LegacySessionPreferences),
-        })
+        await settings.put({ key: 'session', value: sanitizePreferences(record.value as LegacySessionPreferences) })
       }
     })
     this.version(3).stores({
@@ -108,10 +133,36 @@ export class SalsaDatabase extends Dexie {
       const settings = transaction.table<SettingRecord, string>('settings')
       const storedFigures = await figures.orderBy('sortOrder').toArray()
       if (storedFigures.length > 0 && (await presets.count()) === 0) {
-        await presets.put(presetRecord(allFiguresPreset(storedFigures), 0))
+        await presets.put(presetRecord(allFiguresPreset('rueda', storedFigures), 0))
       }
       if (!(await settings.get('figure-selection'))) {
         await settings.put({ key: 'figure-selection', value: DEFAULT_SELECTION_STATE })
+      }
+    })
+    this.version(5).stores({
+      figures: 'id, sortOrder, selected',
+      presets: 'id, sortOrder, &normalizedName',
+      soloFigures: 'id, sortOrder, selected',
+      soloPresets: 'id, sortOrder, &normalizedName',
+      settings: 'key',
+      syncOperations: 'id, type, createdAt',
+    }).upgrade(async (transaction) => {
+      const figures = transaction.table<FigureRecord, string>('figures')
+      const presets = transaction.table<FigurePresetRecord, string>('presets')
+      const soloFigures = transaction.table<FigureRecord, string>('soloFigures')
+      const soloPresets = transaction.table<FigurePresetRecord, string>('soloPresets')
+      const settings = transaction.table<SettingRecord, string>('settings')
+      await figures.toCollection().modify({ practiceMode: 'rueda' })
+      await presets.toCollection().modify({ practiceMode: 'rueda' })
+      if ((await soloFigures.count()) === 0) {
+        await soloFigures.bulkPut(recordsFor(SOLO_STARTER_FIGURES))
+        await soloPresets.put(presetRecord(allFiguresPreset('solo', SOLO_STARTER_FIGURES), 0))
+      }
+      if (!(await settings.get('solo-figure-selection'))) {
+        await settings.put({ key: 'solo-figure-selection', value: DEFAULT_SELECTION_STATE })
+      }
+      if (!(await settings.get('practice-mode'))) {
+        await settings.put({ key: 'practice-mode', value: DEFAULT_PRACTICE_MODE })
       }
     })
   }
@@ -120,51 +171,59 @@ export class SalsaDatabase extends Dexie {
 export const database = new SalsaDatabase()
 
 export async function initializeDatabase(db: SalsaDatabase = database): Promise<void> {
-  await db.transaction('rw', db.figures, db.presets, db.settings, async () => {
+  await db.transaction('rw', db.figures, db.presets, db.soloFigures, db.soloPresets, db.settings, async () => {
     const session = await db.settings.get('session')
-    const selection = await db.settings.get('figure-selection')
-    if (!session && (await db.figures.count()) === 0) {
-      await db.figures.bulkPut(recordsFor(STARTER_FIGURES))
-    }
-    if (!session) {
-      await db.settings.put({ key: 'session', value: DEFAULT_PREFERENCES })
-    }
-    if (!selection) {
-      const figures = await db.figures.orderBy('sortOrder').toArray()
-      if (figures.length > 0 && (await db.presets.count()) === 0) {
-        await db.presets.put(presetRecord(allFiguresPreset(figures), 0))
-      }
+    const ruedaSelection = await db.settings.get('figure-selection')
+    const soloSelection = await db.settings.get('solo-figure-selection')
+    const practiceMode = await db.settings.get('practice-mode')
+    if (!session && (await db.figures.count()) === 0) await db.figures.bulkPut(recordsFor(STARTER_FIGURES))
+    if (!session && (await db.soloFigures.count()) === 0) await db.soloFigures.bulkPut(recordsFor(SOLO_STARTER_FIGURES))
+    if (!session) await db.settings.put({ key: 'session', value: DEFAULT_PREFERENCES })
+    if (!ruedaSelection) {
+      await ensureAllFiguresPreset('rueda', db)
       await db.settings.put({ key: 'figure-selection', value: DEFAULT_SELECTION_STATE })
     }
+    if (!soloSelection) {
+      await ensureAllFiguresPreset('solo', db)
+      await db.settings.put({ key: 'solo-figure-selection', value: DEFAULT_SELECTION_STATE })
+    }
+    if (!practiceMode) await db.settings.put({ key: 'practice-mode', value: DEFAULT_PRACTICE_MODE })
   })
 }
 
-export async function listFigures(db: SalsaDatabase = database): Promise<Figure[]> {
-  const records = await db.figures.orderBy('sortOrder').toArray()
-  return records.map(toFigure)
+export async function listFigures(mode: PracticeMode, db: SalsaDatabase = database): Promise<Figure[]> {
+  const records = await tablesFor(mode, db).figures.orderBy('sortOrder').toArray()
+  return records.map((record) => toFigure(record, mode))
 }
 
-export async function listPresets(db: SalsaDatabase = database): Promise<FigurePreset[]> {
-  const records = await db.presets.orderBy('sortOrder').toArray()
-  return records.map(toPreset)
+export async function listPresets(mode: PracticeMode, db: SalsaDatabase = database): Promise<FigurePreset[]> {
+  const records = await tablesFor(mode, db).presets.orderBy('sortOrder').toArray()
+  return records.map((record) => toPreset(record, mode))
 }
 
-export async function getSelectionState(db: SalsaDatabase = database): Promise<FigureSelectionState> {
-  const record = await db.settings.get('figure-selection') as SelectionSettingRecord | undefined
+export async function getSelectionState(mode: PracticeMode, db: SalsaDatabase = database): Promise<FigureSelectionState> {
+  const record = await db.settings.get(selectionKey(mode)) as SelectionSettingRecord | undefined
   return { activePresetId: record?.value.activePresetId ?? null }
 }
 
+export async function getPracticeMode(db: SalsaDatabase = database): Promise<PracticeMode> {
+  const record = await db.settings.get('practice-mode') as PracticeModeSettingRecord | undefined
+  return validPracticeMode(record?.value)
+}
+
+export async function savePracticeMode(mode: PracticeMode, db: SalsaDatabase = database): Promise<PracticeMode> {
+  await db.settings.put({ key: 'practice-mode', value: mode })
+  return mode
+}
+
 export async function getPracticeData(db: SalsaDatabase = database): Promise<PracticeDataSnapshot> {
-  const [figures, presets, selection] = await Promise.all([
-    listFigures(db),
-    listPresets(db),
-    getSelectionState(db),
-  ])
-  return { figures, presets, selection }
+  const [rueda, solo] = await Promise.all([getLibraryData('rueda', db), getLibraryData('solo', db)])
+  return { rueda, solo }
 }
 
 export async function saveFigure(
   input: Pick<Figure, 'name' | 'durationEightCounts'> & Partial<Pick<Figure, 'id' | 'selected' | 'frequency'>>,
+  mode: PracticeMode,
   db: SalsaDatabase = database,
 ): Promise<Figure> {
   const figure: Figure = {
@@ -173,111 +232,119 @@ export async function saveFigure(
     durationEightCounts: input.durationEightCounts,
     selected: input.selected ?? true,
     frequency: input.frequency ?? 'normal',
+    practiceMode: mode,
   }
   validateFigure(figure)
-  await db.transaction('rw', db.figures, db.settings, async () => {
-    const existing = await db.figures.get(figure.id)
-    const last = existing ? null : await db.figures.orderBy('sortOrder').last()
-    await db.figures.put({ ...figure, sortOrder: existing?.sortOrder ?? (last?.sortOrder ?? -1) + 1 })
+  const tables = tablesFor(mode, db)
+  await db.transaction('rw', tables.figures, db.settings, async () => {
+    const existing = await tables.figures.get(figure.id)
+    const last = existing ? null : await tables.figures.orderBy('sortOrder').last()
+    await tables.figures.put({ ...figure, sortOrder: existing?.sortOrder ?? (last?.sortOrder ?? -1) + 1 })
     if ((!existing && figure.selected) || (existing && existing.selected !== figure.selected)) {
-      await writeSelectionState(DEFAULT_SELECTION_STATE, db)
+      await writeSelectionState(mode, DEFAULT_SELECTION_STATE, db)
     }
   })
   return figure
 }
 
-export async function setFigureSelected(id: string, selected: boolean, db: SalsaDatabase = database): Promise<void> {
-  await db.transaction('rw', db.figures, db.settings, async () => {
-    const figure = await db.figures.get(id)
+export async function setFigureSelected(
+  id: string,
+  selected: boolean,
+  mode: PracticeMode,
+  db: SalsaDatabase = database,
+): Promise<void> {
+  const tables = tablesFor(mode, db)
+  await db.transaction('rw', tables.figures, db.settings, async () => {
+    const figure = await tables.figures.get(id)
     if (!figure) throw new Error('Figure not found.')
-    await db.figures.update(id, { selected })
-    await writeSelectionState(DEFAULT_SELECTION_STATE, db)
+    await tables.figures.update(id, { selected })
+    await writeSelectionState(mode, DEFAULT_SELECTION_STATE, db)
   })
 }
 
 export async function savePreset(
   input: Pick<FigurePreset, 'name' | 'figureIds'> & Partial<Pick<FigurePreset, 'id'>>,
+  mode: PracticeMode,
   db: SalsaDatabase = database,
 ): Promise<FigurePreset> {
-  return db.transaction('rw', db.figures, db.presets, async () => {
-    const figures = await db.figures.orderBy('sortOrder').toArray()
+  const tables = tablesFor(mode, db)
+  return db.transaction('rw', tables.figures, tables.presets, async () => {
+    const figures = await tables.figures.orderBy('sortOrder').toArray()
     const preset = validateAndCanonicalizePreset({
       id: input.id ?? createId('preset'),
       name: input.name,
       figureIds: input.figureIds,
-    }, figures)
-    const duplicate = await db.presets.where('normalizedName').equals(normalizeName(preset.name)).first()
-    if (duplicate && duplicate.id !== preset.id) throw new Error('Preset names must be unique.')
-    const existing = await db.presets.get(preset.id)
-    const last = existing ? null : await db.presets.orderBy('sortOrder').last()
-    await db.presets.put(presetRecord(preset, existing?.sortOrder ?? (last?.sortOrder ?? -1) + 1))
+      practiceMode: mode,
+    }, figures, mode)
+    const duplicate = await tables.presets.where('normalizedName').equals(normalizeName(preset.name)).first()
+    if (duplicate && duplicate.id !== preset.id) throw new Error('Preset names must be unique within a practice type.')
+    const existing = await tables.presets.get(preset.id)
+    const last = existing ? null : await tables.presets.orderBy('sortOrder').last()
+    await tables.presets.put(presetRecord(preset, existing?.sortOrder ?? (last?.sortOrder ?? -1) + 1))
     return preset
   })
 }
 
-export async function applyPreset(id: string, db: SalsaDatabase = database): Promise<void> {
-  await db.transaction('rw', db.figures, db.presets, db.settings, async () => {
-    const preset = await db.presets.get(id)
-    if (!preset) throw new Error('Preset not found.')
+export async function applyPreset(id: string, mode: PracticeMode, db: SalsaDatabase = database): Promise<void> {
+  const tables = tablesFor(mode, db)
+  await db.transaction('rw', tables.figures, tables.presets, db.settings, async () => {
+    const preset = await tables.presets.get(id)
+    if (!preset || preset.practiceMode !== mode) throw new Error('Preset not found for this practice type.')
     const chosen = new Set(preset.figureIds)
-    const figures = await db.figures.toArray()
-    await db.figures.bulkPut(figures.map((figure) => ({ ...figure, selected: chosen.has(figure.id) })))
-    await writeSelectionState({ activePresetId: id }, db)
+    const figures = await tables.figures.toArray()
+    await tables.figures.bulkPut(figures.map((figure) => ({ ...figure, selected: chosen.has(figure.id) })))
+    await writeSelectionState(mode, { activePresetId: id }, db)
   })
 }
 
-export async function deletePreset(id: string, db: SalsaDatabase = database): Promise<void> {
-  await db.transaction('rw', db.presets, db.settings, async () => {
-    await db.presets.delete(id)
-    const selection = await getSelectionState(db)
-    if (selection.activePresetId === id) await writeSelectionState(DEFAULT_SELECTION_STATE, db)
+export async function deletePreset(id: string, mode: PracticeMode, db: SalsaDatabase = database): Promise<void> {
+  const tables = tablesFor(mode, db)
+  await db.transaction('rw', tables.presets, db.settings, async () => {
+    await tables.presets.delete(id)
+    const selection = await getSelectionState(mode, db)
+    if (selection.activePresetId === id) await writeSelectionState(mode, DEFAULT_SELECTION_STATE, db)
   })
 }
 
-export async function deleteFigure(id: string, db: SalsaDatabase = database): Promise<void> {
-  await db.transaction('rw', db.figures, db.presets, db.settings, async () => {
-    await db.figures.delete(id)
-    await prunePresets(new Set((await db.figures.toArray()).map((figure) => figure.id)), db)
-    await clearMissingActivePreset(db)
+export async function deleteFigure(id: string, mode: PracticeMode, db: SalsaDatabase = database): Promise<void> {
+  const tables = tablesFor(mode, db)
+  await db.transaction('rw', tables.figures, tables.presets, db.settings, async () => {
+    await tables.figures.delete(id)
+    await prunePresets(mode, new Set((await tables.figures.toArray()).map((figure) => figure.id)), db)
+    await clearMissingActivePreset(mode, db)
   })
 }
 
-export async function restoreStarterFigures(db: SalsaDatabase = database): Promise<void> {
-  await db.transaction('rw', db.figures, db.presets, db.settings, async () => {
-    await db.figures.clear()
-    await db.figures.bulkPut(recordsFor(STARTER_FIGURES))
-    await prunePresets(new Set(STARTER_FIGURES.map((figure) => figure.id)), db)
-    await writeSelectionState(DEFAULT_SELECTION_STATE, db)
+export async function restoreStarterFigures(mode: PracticeMode, db: SalsaDatabase = database): Promise<void> {
+  const tables = tablesFor(mode, db)
+  const starters = startersFor(mode)
+  await db.transaction('rw', tables.figures, tables.presets, db.settings, async () => {
+    await tables.figures.clear()
+    await tables.figures.bulkPut(recordsFor(starters))
+    await prunePresets(mode, new Set(starters.map((figure) => figure.id)), db)
+    await writeSelectionState(mode, DEFAULT_SELECTION_STATE, db)
   })
 }
 
+/** Compatibility helper for queued operations created before practice modes existed. */
 export async function replaceFigureLibrary(figures: readonly Figure[], db: SalsaDatabase = database): Promise<void> {
-  for (const figure of figures) validateFigure(figure)
-  await db.transaction('rw', db.figures, db.presets, db.settings, async () => {
-    await db.figures.clear()
-    if (figures.length > 0) await db.figures.bulkPut(recordsFor(figures))
-    await prunePresets(new Set(figures.map((figure) => figure.id)), db)
-    await writeSelectionState(DEFAULT_SELECTION_STATE, db)
+  const normalized = figures.map((figure) => ({ ...figure, practiceMode: 'rueda' as const }))
+  for (const figure of normalized) validateFigure(figure)
+  const tables = tablesFor('rueda', db)
+  await db.transaction('rw', tables.figures, tables.presets, db.settings, async () => {
+    await tables.figures.clear()
+    if (normalized.length > 0) await tables.figures.bulkPut(recordsFor(normalized))
+    await prunePresets('rueda', new Set(normalized.map((figure) => figure.id)), db)
+    await writeSelectionState('rueda', DEFAULT_SELECTION_STATE, db)
   })
 }
 
-export async function replacePracticeData(
-  figures: readonly Figure[],
-  presets: readonly FigurePreset[],
-  selection: FigureSelectionState,
-  db: SalsaDatabase = database,
-): Promise<void> {
-  for (const figure of figures) validateFigure(figure)
-  const canonicalPresets = validatePresetCollection(presets, figures)
-  const activePresetId = validActivePreset(selection.activePresetId, figures, canonicalPresets)
-    ? selection.activePresetId
-    : null
-  await db.transaction('rw', db.figures, db.presets, db.settings, async () => {
-    await db.figures.clear()
-    await db.presets.clear()
-    if (figures.length > 0) await db.figures.bulkPut(recordsFor(figures))
-    if (canonicalPresets.length > 0) await db.presets.bulkPut(canonicalPresets.map(presetRecord))
-    await writeSelectionState({ activePresetId }, db)
+export async function replacePracticeData(snapshot: PracticeDataSnapshot, db: SalsaDatabase = database): Promise<void> {
+  const rueda = canonicalizeLibrary(snapshot.rueda, 'rueda')
+  const solo = canonicalizeLibrary(snapshot.solo, 'solo')
+  await db.transaction('rw', db.figures, db.presets, db.soloFigures, db.soloPresets, db.settings, async () => {
+    await replaceLibraryRecords(rueda, 'rueda', db)
+    await replaceLibraryRecords(solo, 'solo', db)
   })
 }
 
@@ -295,20 +362,21 @@ export async function savePreferences(
   return value
 }
 
+/** Retained so an already-queued v3 operation can still be flushed after upgrade. */
 export async function enqueueLibrarySync(figures: readonly Figure[], db: SalsaDatabase): Promise<void> {
   await enqueueLatest({ type: 'library-replace', payload: figures.map((figure) => ({ ...figure })) }, db)
 }
 
 export async function enqueuePracticeDataSync(snapshot: PracticeDataSnapshot, db: SalsaDatabase): Promise<void> {
-  const payload: PracticeDataSnapshot = {
-    figures: snapshot.figures.map((figure) => ({ ...figure })),
-    presets: snapshot.presets.map((preset) => ({ ...preset, figureIds: [...preset.figureIds] })),
-    selection: { ...snapshot.selection },
-  }
+  const payload = clonePracticeData(snapshot)
   await db.transaction('rw', db.syncOperations, async () => {
-    await db.syncOperations.where('type').anyOf('library-replace', 'practice-data-replace').delete()
-    await db.syncOperations.add({ id: createId('sync'), type: 'practice-data-replace', payload, createdAt: Date.now() })
+    await db.syncOperations.where('type').anyOf('library-replace', 'practice-data-replace', 'practice-modes-replace').delete()
+    await db.syncOperations.add({ id: createId('sync'), type: 'practice-modes-replace', payload, createdAt: Date.now() })
   })
+}
+
+export async function enqueuePracticeModeSync(mode: PracticeMode, db: SalsaDatabase): Promise<void> {
+  await enqueueLatest({ type: 'practice-mode-replace', payload: mode }, db)
 }
 
 export async function enqueueSettingsSync(preferences: SessionPreferences, db: SalsaDatabase): Promise<void> {
@@ -323,52 +391,108 @@ export async function deleteSyncOperation(id: string, db: SalsaDatabase): Promis
   await db.syncOperations.delete(id)
 }
 
-async function enqueueLatest(operation: Pick<SyncOperation, 'type' | 'payload'>, db: SalsaDatabase): Promise<void> {
+async function getLibraryData(mode: PracticeMode, db: SalsaDatabase): Promise<PracticeLibrarySnapshot> {
+  const [figures, presets, selection] = await Promise.all([
+    listFigures(mode, db),
+    listPresets(mode, db),
+    getSelectionState(mode, db),
+  ])
+  return { figures, presets, selection }
+}
+
+async function enqueueLatest(
+  operation: { type: 'library-replace'; payload: Figure[] }
+    | { type: 'practice-mode-replace'; payload: PracticeMode }
+    | { type: 'settings-replace'; payload: SessionPreferences },
+  db: SalsaDatabase,
+): Promise<void> {
   await db.transaction('rw', db.syncOperations, async () => {
     await db.syncOperations.where('type').equals(operation.type).delete()
     await db.syncOperations.add({ ...operation, id: createId('sync'), createdAt: Date.now() } as SyncOperation)
   })
 }
 
-async function prunePresets(allowedIds: Set<string>, db: SalsaDatabase): Promise<void> {
-  const presets = await db.presets.toArray()
-  for (const preset of presets) {
+async function ensureAllFiguresPreset(mode: PracticeMode, db: SalsaDatabase): Promise<void> {
+  const tables = tablesFor(mode, db)
+  const figures = await tables.figures.orderBy('sortOrder').toArray()
+  if (figures.length > 0 && (await tables.presets.count()) === 0) {
+    await tables.presets.put(presetRecord(allFiguresPreset(mode, figures), 0))
+  }
+}
+
+async function prunePresets(mode: PracticeMode, allowedIds: Set<string>, db: SalsaDatabase): Promise<void> {
+  const presets = tablesFor(mode, db).presets
+  for (const preset of await presets.toArray()) {
     const figureIds = preset.figureIds.filter((id, index, values) => allowedIds.has(id) && values.indexOf(id) === index)
-    if (figureIds.length === 0) await db.presets.delete(preset.id)
-    else if (figureIds.length !== preset.figureIds.length) await db.presets.put({ ...preset, figureIds })
+    if (figureIds.length === 0) await presets.delete(preset.id)
+    else if (figureIds.length !== preset.figureIds.length) await presets.put({ ...preset, figureIds })
   }
 }
 
-async function clearMissingActivePreset(db: SalsaDatabase): Promise<void> {
-  const selection = await getSelectionState(db)
-  if (selection.activePresetId && !(await db.presets.get(selection.activePresetId))) {
-    await writeSelectionState(DEFAULT_SELECTION_STATE, db)
+async function clearMissingActivePreset(mode: PracticeMode, db: SalsaDatabase): Promise<void> {
+  const selection = await getSelectionState(mode, db)
+  if (selection.activePresetId && !(await tablesFor(mode, db).presets.get(selection.activePresetId))) {
+    await writeSelectionState(mode, DEFAULT_SELECTION_STATE, db)
   }
 }
 
-async function writeSelectionState(selection: FigureSelectionState, db: SalsaDatabase): Promise<void> {
-  await db.settings.put({ key: 'figure-selection', value: { ...selection } })
+async function writeSelectionState(mode: PracticeMode, selection: FigureSelectionState, db: SalsaDatabase): Promise<void> {
+  await db.settings.put({ key: selectionKey(mode), value: { ...selection } })
 }
 
-function validatePresetCollection(presets: readonly FigurePreset[], figures: readonly Figure[]): FigurePreset[] {
+function canonicalizeLibrary(snapshot: PracticeLibrarySnapshot, mode: PracticeMode): PracticeLibrarySnapshot {
+  if (snapshot.figures.some((figure) => figure.practiceMode !== mode)
+    || snapshot.presets.some((preset) => preset.practiceMode !== mode)) {
+    throw new Error('Practice data must remain within its practice type.')
+  }
+  const figures = snapshot.figures.map((figure) => ({ ...figure }))
+  for (const figure of figures) validateFigure(figure)
+  const presets = validatePresetCollection(snapshot.presets, figures, mode)
+  const activePresetId = validActivePreset(snapshot.selection.activePresetId, figures, presets)
+    ? snapshot.selection.activePresetId
+    : null
+  return { figures, presets, selection: { activePresetId } }
+}
+
+async function replaceLibraryRecords(snapshot: PracticeLibrarySnapshot, mode: PracticeMode, db: SalsaDatabase): Promise<void> {
+  const tables = tablesFor(mode, db)
+  await tables.figures.clear()
+  await tables.presets.clear()
+  if (snapshot.figures.length > 0) await tables.figures.bulkPut(recordsFor(snapshot.figures))
+  if (snapshot.presets.length > 0) await tables.presets.bulkPut(snapshot.presets.map(presetRecord))
+  await writeSelectionState(mode, snapshot.selection, db)
+}
+
+function validatePresetCollection(
+  presets: readonly FigurePreset[],
+  figures: readonly Figure[],
+  mode: PracticeMode,
+): FigurePreset[] {
   const names = new Set<string>()
   return presets.map((preset) => {
-    const canonical = validateAndCanonicalizePreset(preset, figures)
+    const canonical = validateAndCanonicalizePreset(preset, figures, mode)
     const normalizedName = normalizeName(canonical.name)
-    if (names.has(normalizedName)) throw new Error('Preset names must be unique.')
+    if (names.has(normalizedName)) throw new Error('Preset names must be unique within a practice type.')
     names.add(normalizedName)
     return canonical
   })
 }
 
-function validateAndCanonicalizePreset(preset: FigurePreset, figures: readonly Pick<Figure, 'id'>[]): FigurePreset {
+function validateAndCanonicalizePreset(
+  preset: FigurePreset,
+  figures: readonly Pick<Figure, 'id' | 'practiceMode'>[],
+  mode: PracticeMode,
+): FigurePreset {
+  if (preset.practiceMode !== mode || figures.some((figure) => figure.practiceMode !== mode)) {
+    throw new Error('Preset figures must belong to the same practice type.')
+  }
   const name = preset.name.trim()
   if (!name || name.length > 80) throw new Error('Preset name must contain between 1 and 80 characters.')
   const requested = new Set(preset.figureIds)
   const figureIds = figures.map((figure) => figure.id).filter((id) => requested.has(id))
   if (figureIds.length === 0) throw new Error('Preset must contain at least one figure.')
   if (figureIds.length !== requested.size) throw new Error('Preset contains an unknown figure.')
-  return { id: preset.id, name, figureIds }
+  return { id: preset.id, name, figureIds, practiceMode: mode }
 }
 
 function validActivePreset(activePresetId: string | null, figures: readonly Figure[], presets: readonly FigurePreset[]): boolean {
@@ -387,22 +511,57 @@ function presetRecord(preset: FigurePreset, sortOrder = 0): FigurePresetRecord {
   return { ...preset, figureIds: [...preset.figureIds], normalizedName: normalizeName(preset.name), sortOrder }
 }
 
-function toFigure(record: FigureRecord): Figure {
+function toFigure(record: FigureRecord, mode: PracticeMode): Figure {
   return {
     id: record.id,
     name: record.name,
     durationEightCounts: record.durationEightCounts,
     selected: record.selected,
     frequency: record.frequency,
+    practiceMode: mode,
   }
 }
 
-function toPreset(record: FigurePresetRecord): FigurePreset {
-  return { id: record.id, name: record.name, figureIds: [...record.figureIds] }
+function toPreset(record: FigurePresetRecord, mode: PracticeMode): FigurePreset {
+  return { id: record.id, name: record.name, figureIds: [...record.figureIds], practiceMode: mode }
 }
 
-function allFiguresPreset(figures: readonly Pick<Figure, 'id'>[]): FigurePreset {
-  return { id: ALL_FIGURES_PRESET_ID, name: 'All figures', figureIds: figures.map((figure) => figure.id) }
+function allFiguresPreset(mode: PracticeMode, figures: readonly Pick<Figure, 'id'>[]): FigurePreset {
+  return {
+    id: mode === 'rueda' ? ALL_FIGURES_PRESET_ID : ALL_SOLO_FIGURES_PRESET_ID,
+    name: 'All figures',
+    figureIds: figures.map((figure) => figure.id),
+    practiceMode: mode,
+  }
+}
+
+function tablesFor(mode: PracticeMode, db: SalsaDatabase) {
+  return mode === 'rueda'
+    ? { figures: db.figures, presets: db.presets }
+    : { figures: db.soloFigures, presets: db.soloPresets }
+}
+
+function selectionKey(mode: PracticeMode): SelectionSettingRecord['key'] {
+  return mode === 'rueda' ? 'figure-selection' : 'solo-figure-selection'
+}
+
+function startersFor(mode: PracticeMode): readonly Figure[] {
+  return mode === 'rueda' ? STARTER_FIGURES : SOLO_STARTER_FIGURES
+}
+
+function clonePracticeData(snapshot: PracticeDataSnapshot): PracticeDataSnapshot {
+  return {
+    rueda: cloneLibrary(snapshot.rueda),
+    solo: cloneLibrary(snapshot.solo),
+  }
+}
+
+function cloneLibrary(snapshot: PracticeLibrarySnapshot): PracticeLibrarySnapshot {
+  return {
+    figures: snapshot.figures.map((figure) => ({ ...figure })),
+    presets: snapshot.presets.map((preset) => ({ ...preset, figureIds: [...preset.figureIds] })),
+    selection: { ...snapshot.selection },
+  }
 }
 
 function normalizeName(name: string): string {
@@ -424,8 +583,17 @@ function sanitizePreferences(value?: LegacySessionPreferences): SessionPreferenc
   return { bpm, durationMs, rhythmPattern }
 }
 
-function starter(id: string, name: string, durationEightCounts = 1): Figure {
-  return { id, name, durationEightCounts, selected: true, frequency: 'normal' }
+function validPracticeMode(value: unknown): PracticeMode {
+  return value === 'solo' ? 'solo' : 'rueda'
+}
+
+function starter(
+  id: string,
+  name: string,
+  durationEightCounts: number,
+  practiceMode: PracticeMode,
+): Figure {
+  return { id, name, durationEightCounts, selected: true, frequency: 'normal', practiceMode }
 }
 
 function createId(prefix: string): string {

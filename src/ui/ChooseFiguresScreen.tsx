@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import type { Figure, FigurePreset } from '../core'
+import type { Figure, FigurePreset, PracticeMode } from '../core'
 
 interface Props {
   figures: Figure[]
   presets: FigurePreset[]
+  practiceMode: PracticeMode
   activePresetId: string | null
   onDone: () => void
   onToggle: (figure: Figure, selected: boolean) => void
@@ -24,15 +25,16 @@ export function ChooseFiguresScreen(props: Props) {
   const [deletingPreset, setDeletingPreset] = useState<FigurePreset | null>(null)
   const chosen = props.figures.filter((figure) => figure.selected)
   const unchosen = props.figures.filter((figure) => !figure.selected)
+  const practiceLabel = modeLabel(props.practiceMode)
 
   return (
     <main className="screen chooser-screen">
       <header className="top-bar chooser-top-bar">
         <button className="text-button chooser-header-action" type="button" onClick={() => setPresetsOpen(true)}>Presets</button>
-        <h1>Choose figures</h1>
+        <h1>{practiceLabel} figures</h1>
         <button className="text-button chooser-header-action" type="button" onClick={props.onDone}>Done</button>
       </header>
-      <p className="intro">Tap a figure to move it between Chosen and Unchosen. Presets remain unchanged until you edit them.</p>
+      <p className="intro">Choose figures for {practiceLabel.toLowerCase()} practice. Presets in the other practice type remain separate.</p>
 
       <FigureSection
         title="Chosen"
@@ -50,13 +52,14 @@ export function ChooseFiguresScreen(props: Props) {
       />
 
       <div className="chooser-tools">
-        <button className="secondary-button" type="button" onClick={() => setRestoring(true)}>Restore starter figures</button>
+        <button className="secondary-button" type="button" onClick={() => setRestoring(true)}>Restore {practiceLabel.toLowerCase()} starter figures</button>
       </div>
       <button className="floating-button" type="button" onClick={() => setFigureEditor('new')} aria-label="Add figure">+</button>
 
       {figureEditor && (
         <FigureEditor
           figure={figureEditor === 'new' ? null : figureEditor}
+          practiceMode={props.practiceMode}
           onDismiss={() => setFigureEditor(null)}
           onDelete={figureEditor === 'new' ? undefined : () => {
             setDeletingFigure(figureEditor)
@@ -71,6 +74,7 @@ export function ChooseFiguresScreen(props: Props) {
       {presetsOpen && (
         <PresetDialog
           presets={props.presets}
+          practiceMode={props.practiceMode}
           activePresetId={props.activePresetId}
           onClose={() => setPresetsOpen(false)}
           onApply={(preset) => {
@@ -86,6 +90,7 @@ export function ChooseFiguresScreen(props: Props) {
       {presetEditor && (
         <PresetEditor
           preset={presetEditor === 'new' ? null : presetEditor}
+          practiceMode={props.practiceMode}
           figures={props.figures}
           presets={props.presets}
           initialFigureIds={presetEditor === 'new' ? chosen.map((figure) => figure.id) : presetEditor.figureIds}
@@ -126,8 +131,8 @@ export function ChooseFiguresScreen(props: Props) {
 
       {restoring && (
         <ConfirmDialog
-          title="Restore starter figures?"
-          description={restoreDescription(props.figures, props.presets)}
+          title={`Restore ${practiceLabel.toLowerCase()} starter figures?`}
+          description={restoreDescription(props.practiceMode, props.figures, props.presets)}
           confirmLabel="Restore"
           onCancel={() => setRestoring(false)}
           onConfirm={() => {
@@ -183,6 +188,7 @@ function FigureSection({
 
 function PresetDialog({
   presets,
+  practiceMode,
   activePresetId,
   onClose,
   onApply,
@@ -191,6 +197,7 @@ function PresetDialog({
   onDelete,
 }: {
   presets: FigurePreset[]
+  practiceMode: PracticeMode
   activePresetId: string | null
   onClose: () => void
   onApply: (preset: FigurePreset) => void
@@ -202,10 +209,10 @@ function PresetDialog({
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <section className="dialog preset-dialog" role="dialog" aria-modal="true" aria-labelledby="presets-title">
         <div className="dialog-heading">
-          <h2 id="presets-title">Presets</h2>
+          <h2 id="presets-title">{modeLabel(practiceMode)} presets</h2>
           <button className="icon-button" type="button" onClick={onClose} aria-label="Close presets">×</button>
         </div>
-        <p className="dialog-intro">Choose a saved figure list or create one from your current choice.</p>
+        <p className="dialog-intro">Choose a saved {modeLabel(practiceMode).toLowerCase()} figure list or create one from your current choice.</p>
         <div className="preset-list">
           {presets.map((preset) => (
             <article className={`preset-row ${preset.id === activePresetId ? 'active' : ''}`} key={preset.id}>
@@ -226,6 +233,7 @@ function PresetDialog({
 
 function PresetEditor({
   preset,
+  practiceMode,
   figures,
   presets,
   initialFigureIds,
@@ -233,6 +241,7 @@ function PresetEditor({
   onSave,
 }: {
   preset: FigurePreset | null
+  practiceMode: PracticeMode
   figures: Figure[]
   presets: FigurePreset[]
   initialFigureIds: string[]
@@ -249,7 +258,7 @@ function PresetEditor({
   return (
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss() }}>
       <section className="dialog preset-editor" role="dialog" aria-modal="true" aria-labelledby="preset-editor-title">
-        <h2 id="preset-editor-title">{preset ? 'Edit preset' : 'Create preset'}</h2>
+        <h2 id="preset-editor-title">{preset ? `Edit ${modeLabel(practiceMode)} preset` : `Create ${modeLabel(practiceMode)} preset`}</h2>
         <label>
           Preset name
           <input autoFocus value={name} maxLength={80} onChange={(event) => setName(event.target.value)} />
@@ -292,11 +301,13 @@ function PresetEditor({
 
 function FigureEditor({
   figure,
+  practiceMode,
   onDismiss,
   onSave,
   onDelete,
 }: {
   figure: Figure | null
+  practiceMode: PracticeMode
   onDismiss: () => void
   onSave: (name: string, duration: number) => void
   onDelete?: () => void
@@ -309,7 +320,7 @@ function FigureEditor({
   return (
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss() }}>
       <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="figure-editor-title">
-        <h2 id="figure-editor-title">{figure ? 'Edit figure' : 'Add figure'}</h2>
+        <h2 id="figure-editor-title">{figure ? `Edit ${modeLabel(practiceMode)} figure` : `Add ${modeLabel(practiceMode)} figure`}</h2>
         <label>
           Figure name
           <input autoFocus value={name} maxLength={80} onChange={(event) => setName(event.target.value)} />
@@ -366,9 +377,16 @@ function figureDeleteDescription(figure: Figure, presets: FigurePreset[]): strin
   return `This also removes the figure from ${affected.length} preset${affected.length === 1 ? '' : 's'}${empty > 0 ? ` and deletes ${empty} preset${empty === 1 ? '' : 's'} left empty` : ''}.`
 }
 
-function restoreDescription(figures: Figure[], presets: FigurePreset[]): string {
-  const starterIds = new Set(['starter-guapea', 'starter-dile-que-no', 'starter-enchufla', 'starter-vacilala', 'starter-exhibela', 'starter-enchufla-doble'])
+function restoreDescription(mode: PracticeMode, figures: Figure[], presets: FigurePreset[]): string {
+  const starterIds = new Set(mode === 'rueda'
+    ? ['starter-guapea', 'starter-dile-que-no', 'starter-enchufla', 'starter-vacilala', 'starter-exhibela', 'starter-enchufla-doble']
+    : ['starter-solo-echo', 'starter-solo-son', 'starter-solo-cumbia'])
   const removedIds = new Set(figures.filter((figure) => !starterIds.has(figure.id)).map((figure) => figure.id))
   const affected = presets.filter((preset) => preset.figureIds.some((id) => removedIds.has(id))).length
-  return `This replaces the library with the six starter figures${affected > 0 ? ` and prunes removed figures from ${affected} preset${affected === 1 ? '' : 's'}` : ''}. Presets left empty will be deleted.`
+  const count = mode === 'rueda' ? 'six' : 'three'
+  return `This replaces the ${modeLabel(mode).toLowerCase()} library with its ${count} starter figures${affected > 0 ? ` and prunes removed figures from ${affected} preset${affected === 1 ? '' : 's'}` : ''}. Presets left empty will be deleted.`
+}
+
+function modeLabel(mode: PracticeMode): string {
+  return mode === 'rueda' ? 'Rueda' : 'Solo'
 }

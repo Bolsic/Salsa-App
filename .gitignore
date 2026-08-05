@@ -4,9 +4,9 @@ coverage/
 playwright-report/
 test-results/
 .vite/
+supabase/.temp/
 *.local
 .env
 .env.*
 !.env.example
 .DS_Store
-

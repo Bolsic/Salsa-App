@@ -265,7 +265,7 @@ export class PracticeSessionController {
   }
 }
 
-/** Time from the call on count 4-and to the following count 1. */
+/** Time from the call on count 2-and to the following count 1. */
 export function speechLeadTimeSeconds(bpm: number): number {
   return (HALF_BEATS_PER_EIGHT_COUNT - CALL_HALF_BEAT) * halfBeatDurationSeconds(bpm)
 }

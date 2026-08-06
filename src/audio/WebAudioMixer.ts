@@ -50,6 +50,8 @@ const SPEECH_GAIN = 1
 const RHYTHM_DUCK_GAIN = 0.3
 const DUCK_ATTACK_SECONDS = 0.025
 const DUCK_RELEASE_SECONDS = 0.09
+const SPEECH_SILENCE_THRESHOLD = 0.003
+const SPEECH_SILENCE_PADDING_SECONDS = 0.04
 
 export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
   private context: AudioContext | null = null
@@ -126,7 +128,15 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
   ): Promise<boolean> {
     if (this.hasPreparedAnnouncement(figure, maxDurationSeconds)) return true
     try {
-      const buffer = await this.requireContext().decodeAudioData(clip.bytes.slice(0))
+      const context = this.requireContext()
+      const decoded = await context.decodeAudioData(clip.bytes.slice(0))
+      const buffer = decoded.duration > maxDurationSeconds
+        ? trimDecodedSilence(context, decoded)
+        : decoded
+      if (!buffer) {
+        this.announcements.delete(figure.id)
+        return false
+      }
       if (buffer.duration > maxDurationSeconds) {
         this.announcements.delete(figure.id)
         return false
@@ -310,6 +320,32 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
     if (!this.samples) throw new Error('Audio samples have not loaded.')
     return this.samples
   }
+}
+
+function trimDecodedSilence(context: BaseAudioContext, buffer: AudioBuffer): AudioBuffer | null {
+  let firstAudibleFrame = buffer.length
+  let lastAudibleFrame = -1
+
+  for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+    const values = buffer.getChannelData(channel)
+    for (let frame = 0; frame < values.length; frame += 1) {
+      if (Math.abs(values[frame]) < SPEECH_SILENCE_THRESHOLD) continue
+      firstAudibleFrame = Math.min(firstAudibleFrame, frame)
+      lastAudibleFrame = Math.max(lastAudibleFrame, frame)
+    }
+  }
+
+  if (lastAudibleFrame < 0) return null
+  const paddingFrames = Math.ceil(buffer.sampleRate * SPEECH_SILENCE_PADDING_SECONDS)
+  const startFrame = Math.max(0, firstAudibleFrame - paddingFrames)
+  const endFrame = Math.min(buffer.length, lastAudibleFrame + paddingFrames + 1)
+  if (startFrame === 0 && endFrame === buffer.length) return buffer
+
+  const trimmed = context.createBuffer(buffer.numberOfChannels, endFrame - startFrame, buffer.sampleRate)
+  for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+    trimmed.getChannelData(channel).set(buffer.getChannelData(channel).subarray(startFrame, endFrame))
+  }
+  return trimmed
 }
 
 function announcementSignature(figure: Figure): string {

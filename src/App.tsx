@@ -577,5 +577,5 @@ function emptyPracticeData(): PracticeDataSnapshot {
 
 function speechFallbackMessage(unavailableCount: number): string | null {
   if (unavailableCount === 0) return null
-  return `${unavailableCount} spoken call${unavailableCount === 1 ? ' is' : 's are'} unavailable. Cue sounds will be used.`
+  return `${unavailableCount} spoken call${unavailableCount === 1 ? ' could' : 's could'} not be prepared for this tempo. Cue sounds will be used.`
 }

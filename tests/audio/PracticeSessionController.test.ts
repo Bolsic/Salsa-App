@@ -120,7 +120,7 @@ describe('PracticeSessionController spoken calls', () => {
 
     expect(audio.announcementTimes).toHaveLength(1)
     expect(audio.cueTimes).toEqual([])
-    expect(audio.announcementTimes[0] - audio.rhythmTimes[0]).toBeCloseTo(15 * 30 / config.bpm, 6)
+    expect(audio.announcementTimes[0] - audio.rhythmTimes[0]).toBeCloseTo(11 * 30 / config.bpm, 6)
     await controller.dispose()
   })
 

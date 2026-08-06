@@ -33,9 +33,12 @@ class FakeGain extends FakeNode {
 
 class FakeBuffer {
   readonly duration: number
+  readonly length: number
+  readonly numberOfChannels = 1
   private readonly values: Float32Array
 
   constructor(length: number, readonly sampleRate: number) {
+    this.length = length
     this.duration = length / sampleRate
     this.values = new Float32Array(length)
   }
@@ -66,6 +69,7 @@ class FakeAudioContext {
   sources: FakeSource[] = []
   speechDecodeCount = 0
   decodedSpeechDuration = 1.2
+  speechActiveRange: readonly [number, number] | null = null
 
   addEventListener(): void {}
   async resume(): Promise<void> { this.state = 'running' }
@@ -85,7 +89,12 @@ class FakeAudioContext {
   }
   async decodeAudioData(): Promise<FakeBuffer> {
     this.speechDecodeCount += 1
-    return new FakeBuffer(Math.round(this.sampleRate * this.decodedSpeechDuration), this.sampleRate)
+    const buffer = new FakeBuffer(Math.round(this.sampleRate * this.decodedSpeechDuration), this.sampleRate)
+    if (this.speechActiveRange) {
+      const [start, end] = this.speechActiveRange
+      buffer.getChannelData().fill(0.2, Math.round(start * this.sampleRate), Math.round(end * this.sampleRate))
+    }
+    return buffer
   }
 }
 
@@ -140,6 +149,7 @@ describe('WebAudioMixer spoken calls', () => {
   })
 
   it('rejects speech that would overlap the figure at the selected tempo', async () => {
+    context.decodedSpeechDuration = 2.2
     const mixer = new WebAudioMixer(() => undefined)
     await mixer.prepare()
 
@@ -147,11 +157,28 @@ describe('WebAudioMixer spoken calls', () => {
       key: 'echo-key',
       bytes: new ArrayBuffer(4),
       mimeType: 'audio/mpeg',
-    }, 1.125)).toBe(false)
-    expect(mixer.hasPreparedAnnouncement(figure, 1.125)).toBe(false)
+    }, 1.625)).toBe(false)
+    expect(mixer.hasPreparedAnnouncement(figure, 1.625)).toBe(false)
 
     mixer.beginSession()
     expect(mixer.scheduleAnnouncement(4, figure)).toBe('fallback')
+  })
+
+  it('trims Azure silence before checking whether speech fits the lead-in', async () => {
+    context.decodedSpeechDuration = 2.2
+    context.speechActiveRange = [0.3, 1.1]
+    const mixer = new WebAudioMixer(() => undefined)
+    await mixer.prepare()
+
+    expect(await mixer.prepareAnnouncement(figure, {
+      key: 'echo-key',
+      bytes: new ArrayBuffer(4),
+      mimeType: 'audio/mpeg',
+    }, 1.625)).toBe(true)
+
+    mixer.beginSession()
+    expect(mixer.scheduleAnnouncement(4, figure)).toBe('speech')
+    expect(context.sources[0].buffer?.duration).toBeCloseTo(0.88, 2)
   })
 
   it('stops speech and clears gain automation while retaining decoded clips for resume', async () => {

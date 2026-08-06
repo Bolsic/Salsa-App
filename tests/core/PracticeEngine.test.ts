@@ -16,17 +16,17 @@ const figures: Figure[] = [
 ]
 
 describe('PracticeEngine', () => {
-  it('calls a figure at beat position 4.5 and starts it on the following count 1', () => {
+  it('calls a figure at beat position 2.5 and starts it on the following count 1', () => {
     const fixture = createFixture([0, 0])
     fixture.engine.start()
     fixture.advance(8)
 
-    expect(fixture.advance(6).flat().filter(isFigureCall)).toHaveLength(0)
+    expect(fixture.advance(2).flat().filter(isFigureCall)).toHaveLength(0)
     const callEvents = fixture.advance(1)[0]
     expect(callEvents.find(isFigureCall)?.figure.id).toBe('one')
-    expect(CALL_HALF_BEAT).toBe(7)
+    expect(CALL_HALF_BEAT).toBe(3)
 
-    const boundaryEvents = fixture.advance(9).at(-1) ?? []
+    const boundaryEvents = fixture.advance(13).at(-1) ?? []
     expect(boundaryEvents.find((event) => event.type === 'action-started')?.action.type).toBe('figure')
     expect(fixture.engine.snapshot().count).toBe(1)
   })
@@ -76,7 +76,7 @@ describe('PracticeEngine', () => {
     fixture.engine.resume()
     fixture.advance(8)
     expect(fixture.engine.snapshot().phase).toBe('basic')
-    fixture.advance(6)
+    fixture.advance(2)
     expect(fixture.engine.advanceHalfBeat().some(isFigureCall)).toBe(true)
   })
 

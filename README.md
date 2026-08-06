@@ -3,7 +3,7 @@
 An installable, offline-capable web app for Cuban salsa practice. It plays a
 2–3 or 3–2 son-clave and conga rhythm, or a simple 1–8 metronome accented on
 counts 1 and 5. It shows counts 1–8 and cues a selected figure halfway between
-counts 4 and 5 of the preceding basic eight-count.
+counts 2 and 3 of the preceding basic eight-count.
 
 ## Current MVP
 

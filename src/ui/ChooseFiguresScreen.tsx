@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Figure, FigurePreset, PracticeMode, SpeechLocale } from '../core'
 import { isGuestStarterSpeech } from '../speech'
 
@@ -32,9 +32,27 @@ export function ChooseFiguresScreen(props: Props) {
   const [presetsOpen, setPresetsOpen] = useState(false)
   const [presetEditor, setPresetEditor] = useState<FigurePreset | 'new' | null>(null)
   const [deletingPreset, setDeletingPreset] = useState<FigurePreset | null>(null)
+  const dialogOpen = figureEditor !== null
+    || deletingFigure !== null
+    || restoring
+    || presetsOpen
+    || presetEditor !== null
+    || deletingPreset !== null
   const chosen = props.figures.filter((figure) => figure.selected)
   const unchosen = props.figures.filter((figure) => !figure.selected)
   const practiceLabel = modeLabel(props.practiceMode)
+
+  useEffect(() => {
+    if (!dialogOpen) return
+    const bodyOverflow = document.body.style.overflow
+    const documentOverflow = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = bodyOverflow
+      document.documentElement.style.overflow = documentOverflow
+    }
+  }, [dialogOpen])
 
   return (
     <main className="screen chooser-screen">
@@ -348,7 +366,7 @@ function FigureEditor({
 
   return (
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss() }}>
-      <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="figure-editor-title">
+      <section className="dialog figure-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="figure-editor-title">
         <h2 id="figure-editor-title">{figure ? `Edit ${modeLabel(practiceMode)} figure` : `Add ${modeLabel(practiceMode)} figure`}</h2>
         <label>
           Figure name

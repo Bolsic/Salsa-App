@@ -88,6 +88,29 @@ test('keeps Rueda and Solo figures and presets isolated', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Echo/ })).toHaveCount(0)
 })
 
+test('scrolls a zoom-constrained figure editor without moving the page behind it', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 360 })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Choose rueda figures' }).click()
+  await page.getByRole('button', { name: 'Edit Enchufla', exact: true }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Edit Rueda figure' })
+  await expect(dialog).toBeVisible()
+  const metrics = await dialog.evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    overflowY: getComputedStyle(element).overflowY,
+    scrollHeight: element.scrollHeight,
+  }))
+  expect(metrics.overflowY).toBe('auto')
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight)
+
+  const pageScroll = await page.evaluate(() => window.scrollY)
+  await dialog.hover()
+  await page.mouse.wheel(0, 600)
+  await expect.poll(() => dialog.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll)
+})
+
 test('keeps the app shell available after going offline', async ({ page, context, browserName }) => {
   test.skip(browserName === 'webkit', 'Playwright WebKit crashes internally when reloading an offline service-worker page.')
   await page.goto('/')

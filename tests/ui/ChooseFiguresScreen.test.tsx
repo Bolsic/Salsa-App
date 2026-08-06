@@ -48,6 +48,21 @@ describe('ChooseFiguresScreen', () => {
     expect(screen.getByText(/Sign in to add or change a voice/)).toBeVisible()
   })
 
+  it('keeps figure-editor scrolling inside the modal and locks the page behind it', async () => {
+    const user = userEvent.setup()
+    renderChooser()
+
+    await user.click(screen.getByRole('button', { name: 'Edit Enchufla' }))
+
+    expect(screen.getByRole('dialog', { name: 'Edit Rueda figure' })).toHaveClass('figure-editor-dialog')
+    expect(document.body.style.overflow).toBe('hidden')
+    expect(document.documentElement.style.overflow).toBe('hidden')
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(document.body.style.overflow).toBe('')
+    expect(document.documentElement.style.overflow).toBe('')
+  })
+
   it('applies a preset and closes the popup', async () => {
     const user = userEvent.setup()
     const onApplyPreset = vi.fn()

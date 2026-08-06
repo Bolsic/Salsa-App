@@ -17,9 +17,11 @@ interface SetupScreenProps {
   activePresetName: string | null
   canInstall: boolean
   accountLabel: string
+  speechConfigured: boolean
   onBpmChange: (bpm: number) => void
   onDurationChange: (duration: number | null) => void
   onRhythmChange: (pattern: RhythmPattern) => void
+  onSpokenCallsChange: (enabled: boolean) => void
   onPracticeModeChange: (mode: PracticeMode) => void
   onOpenChooser: () => void
   onOpenAcknowledgements: () => void
@@ -29,6 +31,7 @@ interface SetupScreenProps {
 }
 
 export function SetupScreen(props: SetupScreenProps) {
+  const spokenCallsActive = props.speechConfigured && props.preferences.spokenCallsEnabled
   return (
     <main className="screen setup-screen">
       <header className="hero">
@@ -109,6 +112,27 @@ export function SetupScreen(props: SetupScreenProps) {
             </button>
           ))}
         </div>
+      </section>
+
+      <section className="setting-card" aria-labelledby="spoken-calls-heading">
+        <div className="setting-heading">
+          <div>
+            <h2 id="spoken-calls-heading">Spoken figure calls</h2>
+            <p>Calls are prepared before practice and cached on this device.</p>
+          </div>
+          <label className="toggle-control">
+            <input
+              type="checkbox"
+              checked={spokenCallsActive}
+              disabled={!props.speechConfigured}
+              onChange={(event) => props.onSpokenCallsChange(event.target.checked)}
+            />
+            <span>{spokenCallsActive ? 'On' : 'Off'}</span>
+          </label>
+        </div>
+        {!props.speechConfigured && (
+          <p className="field-message">Speech is unavailable until the account service is configured. Cue sounds will still work.</p>
+        )}
       </section>
 
       <section className="setting-card figures-summary" aria-labelledby="figures-heading">

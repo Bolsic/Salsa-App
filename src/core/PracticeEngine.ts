@@ -12,7 +12,7 @@ import type {
 import { validatePracticeConfig } from './types'
 
 export const HALF_BEATS_PER_EIGHT_COUNT = 16
-export const CALL_HALF_BEAT = 7
+export const CALL_HALF_BEAT = 3
 export const COUNT_IN_HALF_BEATS = 8
 
 /** Deterministic half-beat state machine with no browser or React dependencies. */
@@ -255,4 +255,3 @@ function emptySnapshot(): PracticeSnapshot {
     activeElapsedMs: 0,
   }
 }
-

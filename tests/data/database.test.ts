@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import Dexie from 'dexie'
+// @ts-expect-error Node's Blob is used because fake-indexeddb cannot clone jsdom's Blob implementation.
+import { Blob as NodeBlob } from 'node:buffer'
 import {
   ALL_FIGURES_PRESET_ID,
   ALL_SOLO_FIGURES_PRESET_ID,
   DEFAULT_PREFERENCES,
+  MAX_SPEECH_CACHE_RECORDS,
   SOLO_STARTER_FIGURES,
   STARTER_FIGURES,
   SalsaDatabase,
@@ -16,6 +19,7 @@ import {
   getPracticeData,
   getPracticeMode,
   getSelectionState,
+  getSpeechAudio,
   initializeDatabase,
   listFigures,
   listPresets,
@@ -23,6 +27,7 @@ import {
   restoreStarterFigures,
   enqueueSettingsSync,
   listSyncOperations,
+  putSpeechAudio,
   saveFigure,
   savePreset,
   savePreferences,
@@ -67,10 +72,12 @@ describe('figure persistence', () => {
     const db = createDatabase()
     await initializeDatabase(db)
     const created = await saveFigure({ name: '  Setenta  ', durationEightCounts: 3 }, 'rueda', db)
-    expect(created).toMatchObject({ name: 'Setenta', durationEightCounts: 3, selected: true, frequency: 'normal', practiceMode: 'rueda' })
+    expect(created).toMatchObject({ name: 'Setenta', durationEightCounts: 3, selected: true, frequency: 'normal', practiceMode: 'rueda', spokenText: null, speechLocale: 'es-ES' })
 
-    await saveFigure({ ...created, selected: false, durationEightCounts: 4 }, 'rueda', db)
-    expect((await listFigures('rueda', db)).find((figure) => figure.id === created.id)).toMatchObject({ selected: false, durationEightCounts: 4 })
+    await saveFigure({ ...created, selected: false, durationEightCounts: 4, spokenText: 'Setenta nueva', speechLocale: 'sr-Latn-RS' }, 'rueda', db)
+    expect((await listFigures('rueda', db)).find((figure) => figure.id === created.id)).toMatchObject({ selected: false, durationEightCounts: 4, spokenText: 'Setenta nueva', speechLocale: 'sr-Latn-RS' })
+    await saveFigure({ ...created, spokenText: null }, 'rueda', db)
+    expect((await listFigures('rueda', db)).find((figure) => figure.id === created.id)?.spokenText).toBeNull()
     await deleteFigure(created.id, 'rueda', db)
     expect((await listFigures('rueda', db)).some((figure) => figure.id === created.id)).toBe(false)
   })
@@ -175,7 +182,7 @@ describe('figure persistence', () => {
     const preset = await savePreset({ name: 'Starter pair', figureIds: STARTER_FIGURES.slice(0, 2).map((figure) => figure.id) }, 'rueda', first)
     await applyPreset(preset.id, 'rueda', first)
     await savePracticeMode('solo', first)
-    await savePreferences({ bpm: 205, durationMs: null, rhythmPattern: 'metronome' }, first)
+    await savePreferences({ bpm: 205, durationMs: null, rhythmPattern: 'metronome', spokenCallsEnabled: false }, first)
     first.close()
 
     const second = new SalsaDatabase(name)
@@ -185,7 +192,7 @@ describe('figure persistence', () => {
     expect((await listPresets('rueda', second)).some((preset) => preset.name === 'Starter pair')).toBe(true)
     expect(await getSelectionState('rueda', second)).toEqual({ activePresetId: preset.id })
     expect(await getPracticeMode(second)).toBe('solo')
-    expect(await getPreferences(second)).toEqual({ bpm: 205, durationMs: null, rhythmPattern: 'metronome' })
+    expect(await getPreferences(second)).toEqual({ bpm: 205, durationMs: null, rhythmPattern: 'metronome', spokenCallsEnabled: false })
   })
 
   it('migrates the previous clave-direction setting to its matching salsa rhythm', async () => {
@@ -205,6 +212,7 @@ describe('figure persistence', () => {
       bpm: 190,
       durationMs: 300_000,
       rhythmPattern: 'salsa-two-three',
+      spokenCallsEnabled: true,
     })
   })
 
@@ -263,6 +271,70 @@ describe('figure persistence', () => {
     expect(operations.some((operation) => operation.type === 'library-replace')).toBe(false)
     expect(operations.find((operation) => operation.type === 'practice-modes-replace')?.payload).toMatchObject(changed)
     expect(operations.find((operation) => operation.type === 'settings-replace')?.payload).toMatchObject({ bpm: 210 })
+  })
+
+  it('migrates safe pronunciation defaults without changing figure libraries', async () => {
+    const name = uniqueName()
+    const legacy = new Dexie(name)
+    legacy.version(5).stores({
+      figures: 'id, sortOrder, selected',
+      presets: 'id, sortOrder, &normalizedName',
+      soloFigures: 'id, sortOrder, selected',
+      soloPresets: 'id, sortOrder, &normalizedName',
+      settings: 'key',
+      syncOperations: 'id, type, createdAt',
+    })
+    await legacy.table('figures').put({
+      id: 'legacy-rueda', name: 'Custom', durationEightCounts: 1, selected: true, frequency: 'normal', practiceMode: 'rueda', sortOrder: 0,
+    })
+    await legacy.table('soloFigures').bulkPut([
+      { id: 'starter-solo-echo', name: 'Echo', durationEightCounts: 2, selected: true, frequency: 'normal', practiceMode: 'solo', sortOrder: 0 },
+      { id: 'legacy-solo', name: 'Custom solo', durationEightCounts: 2, selected: true, frequency: 'normal', practiceMode: 'solo', sortOrder: 1 },
+    ])
+    await legacy.table('settings').bulkPut([
+      { key: 'session', value: { bpm: 180, durationMs: 600_000, rhythmPattern: 'metronome' } },
+      { key: 'figure-selection', value: { activePresetId: null } },
+      { key: 'solo-figure-selection', value: { activePresetId: null } },
+      { key: 'practice-mode', value: 'solo' },
+    ])
+    legacy.close()
+
+    const upgraded = new SalsaDatabase(name)
+    openDatabases.push(upgraded)
+    await initializeDatabase(upgraded)
+    expect(await listFigures('rueda', upgraded)).toEqual([expect.objectContaining({
+      id: 'legacy-rueda', spokenText: null, speechLocale: 'es-ES',
+    })])
+    expect(await listFigures('solo', upgraded)).toEqual([
+      expect.objectContaining({ id: 'starter-solo-echo', speechLocale: 'en-US' }),
+      expect.objectContaining({ id: 'legacy-solo', speechLocale: 'es-ES' }),
+    ])
+    expect(await getPracticeMode(upgraded)).toBe('solo')
+    expect(await getPreferences(upgraded)).toMatchObject({ spokenCallsEnabled: true })
+  })
+
+  it('stores MP3 speech clips and evicts the least recently used records', async () => {
+    const db = createDatabase()
+    await initializeDatabase(db)
+    const records = Array.from({ length: MAX_SPEECH_CACHE_RECORDS }, (_, index) => ({
+      key: `clip-${index}`,
+      blob: new NodeBlob([Uint8Array.of(index % 255)], { type: 'audio/mpeg' }) as unknown as Blob,
+      mimeType: 'audio/mpeg',
+      byteLength: 1,
+      lastUsedAt: index,
+    }))
+    await db.speechAudio.bulkPut(records)
+    await putSpeechAudio({
+      key: 'newest',
+      blob: new NodeBlob([Uint8Array.of(1)], { type: 'audio/mpeg' }) as unknown as Blob,
+      mimeType: 'audio/mpeg',
+      byteLength: 1,
+      lastUsedAt: MAX_SPEECH_CACHE_RECORDS + 1,
+    }, db)
+
+    expect(await db.speechAudio.count()).toBe(MAX_SPEECH_CACHE_RECORDS)
+    expect(await getSpeechAudio('clip-0', db)).toBeNull()
+    expect(new Uint8Array((await (await getSpeechAudio('newest', db))!.blob.arrayBuffer()))).toEqual(Uint8Array.of(1))
   })
 })
 

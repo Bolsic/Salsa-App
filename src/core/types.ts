@@ -1,6 +1,7 @@
 export type FrequencyLevel = 'rare' | 'normal' | 'frequent'
 export type RhythmPattern = 'salsa-two-three' | 'salsa-three-two' | 'metronome'
 export type PracticeMode = 'rueda' | 'solo'
+export type SpeechLocale = 'en-US' | 'es-ES' | 'sr-Latn-RS' | 'sr-RS'
 export type PauseReason = 'user' | 'background' | 'audio-focus-loss'
 export type CompletionReason = 'timer' | 'user'
 export type EnginePhase = 'idle' | 'count-in' | 'basic' | 'figure' | 'paused' | 'completed'
@@ -12,6 +13,8 @@ export interface Figure {
   selected: boolean
   frequency: FrequencyLevel
   practiceMode: PracticeMode
+  spokenText: string | null
+  speechLocale: SpeechLocale
 }
 
 export interface FigurePreset {
@@ -28,6 +31,7 @@ export interface PracticeConfig {
   practiceMode: PracticeMode
   rhythmPattern: RhythmPattern
   basicGapRange: readonly [number, number]
+  spokenCallsEnabled: boolean
 }
 
 export type PracticeAction =
@@ -70,14 +74,24 @@ export interface RhythmOutput {
 }
 
 export interface AnnouncementOutput {
-  scheduleCue(atSeconds: number): void
+  scheduleAnnouncement(atSeconds: number, figure: Figure): 'speech' | 'fallback'
   cancel(): void
 }
 
-export function validateFigure(figure: Pick<Figure, 'name' | 'durationEightCounts'>): void {
+export const SPEECH_LOCALES: readonly SpeechLocale[] = ['en-US', 'es-ES', 'sr-Latn-RS', 'sr-RS']
+
+export function validateFigure(
+  figure: Pick<Figure, 'name' | 'durationEightCounts'> & Partial<Pick<Figure, 'spokenText' | 'speechLocale'>>,
+): void {
   if (!figure.name.trim()) throw new Error('Figure name must not be blank.')
   if (!Number.isInteger(figure.durationEightCounts) || figure.durationEightCounts < 1 || figure.durationEightCounts > 16) {
     throw new Error('Figure duration must be between 1 and 16 eight-counts.')
+  }
+  if (figure.spokenText !== undefined && figure.spokenText !== null && figure.spokenText.trim().length > 80) {
+    throw new Error('Spoken call must be 80 characters or fewer.')
+  }
+  if (figure.speechLocale !== undefined && !SPEECH_LOCALES.includes(figure.speechLocale)) {
+    throw new Error('Choose a supported pronunciation language.')
   }
 }
 

@@ -1,11 +1,20 @@
 import Dexie, { type Table } from 'dexie'
-import type { Figure, FigurePreset, PracticeMode, RhythmPattern } from '../core'
-import { validateFigure } from '../core'
+import type { Figure, FigurePreset, PracticeMode, RhythmPattern, SpeechLocale } from '../core'
+import { SPEECH_LOCALES, validateFigure } from '../core'
 
 export interface SessionPreferences {
   bpm: number
   durationMs: number | null
   rhythmPattern: RhythmPattern
+  spokenCallsEnabled: boolean
+}
+
+export interface SpeechAudioCacheRecord {
+  key: string
+  blob: Blob
+  mimeType: string
+  byteLength: number
+  lastUsedAt: number
 }
 
 export interface FigureSelectionState {
@@ -70,7 +79,12 @@ export const DEFAULT_PREFERENCES: SessionPreferences = {
   bpm: 180,
   durationMs: 10 * 60 * 1_000,
   rhythmPattern: 'salsa-three-two',
+  spokenCallsEnabled: true,
 }
+
+export const MAX_SPEECH_CACHE_RECORDS = 500
+export const MAX_SPEECH_CACHE_BYTES = 25 * 1024 * 1024
+export const MAX_SPEECH_AUDIO_BYTES = 1_500_000
 
 export const DEFAULT_PRACTICE_MODE: PracticeMode = 'rueda'
 export const DEFAULT_SELECTION_STATE: FigureSelectionState = { activePresetId: null }
@@ -100,6 +114,7 @@ export class SalsaDatabase extends Dexie {
   soloPresets!: Table<FigurePresetRecord, string>
   settings!: Table<SettingRecord, string>
   syncOperations!: Table<SyncOperation, string>
+  speechAudio!: Table<SpeechAudioCacheRecord, string>
 
   constructor(name = 'salsa-practice-caller') {
     super(name)
@@ -165,6 +180,23 @@ export class SalsaDatabase extends Dexie {
         await settings.put({ key: 'practice-mode', value: DEFAULT_PRACTICE_MODE })
       }
     })
+    this.version(6).stores({
+      figures: 'id, sortOrder, selected',
+      presets: 'id, sortOrder, &normalizedName',
+      soloFigures: 'id, sortOrder, selected',
+      soloPresets: 'id, sortOrder, &normalizedName',
+      settings: 'key',
+      syncOperations: 'id, type, createdAt',
+      speechAudio: 'key, lastUsedAt',
+    }).upgrade(async (transaction) => {
+      const figures = transaction.table<FigureRecord, string>('figures')
+      const soloFigures = transaction.table<FigureRecord, string>('soloFigures')
+      const settings = transaction.table<SettingRecord, string>('settings')
+      await figures.toCollection().modify((record) => applySpeechDefaults(record, 'rueda'))
+      await soloFigures.toCollection().modify((record) => applySpeechDefaults(record, 'solo'))
+      const session = await settings.get('session') as SessionSettingRecord | undefined
+      if (session) await settings.put({ key: 'session', value: sanitizePreferences(session.value) })
+    })
   }
 }
 
@@ -222,10 +254,12 @@ export async function getPracticeData(db: SalsaDatabase = database): Promise<Pra
 }
 
 export async function saveFigure(
-  input: Pick<Figure, 'name' | 'durationEightCounts'> & Partial<Pick<Figure, 'id' | 'selected' | 'frequency'>>,
+  input: Pick<Figure, 'name' | 'durationEightCounts'>
+    & Partial<Pick<Figure, 'id' | 'selected' | 'frequency' | 'spokenText' | 'speechLocale'>>,
   mode: PracticeMode,
   db: SalsaDatabase = database,
 ): Promise<Figure> {
+  const existing = input.id ? await tablesFor(mode, db).figures.get(input.id) : undefined
   const figure: Figure = {
     id: input.id ?? createId('figure'),
     name: input.name.trim(),
@@ -233,14 +267,16 @@ export async function saveFigure(
     selected: input.selected ?? true,
     frequency: input.frequency ?? 'normal',
     practiceMode: mode,
+    spokenText: normalizeSpokenText(input.spokenText !== undefined ? input.spokenText : existing?.spokenText),
+    speechLocale: validSpeechLocale(input.speechLocale ?? existing?.speechLocale, defaultSpeechLocale(input.id, mode)),
   }
   validateFigure(figure)
   const tables = tablesFor(mode, db)
   await db.transaction('rw', tables.figures, db.settings, async () => {
-    const existing = await tables.figures.get(figure.id)
-    const last = existing ? null : await tables.figures.orderBy('sortOrder').last()
-    await tables.figures.put({ ...figure, sortOrder: existing?.sortOrder ?? (last?.sortOrder ?? -1) + 1 })
-    if ((!existing && figure.selected) || (existing && existing.selected !== figure.selected)) {
+    const stored = await tables.figures.get(figure.id)
+    const last = stored ? null : await tables.figures.orderBy('sortOrder').last()
+    await tables.figures.put({ ...figure, sortOrder: stored?.sortOrder ?? (last?.sortOrder ?? -1) + 1 })
+    if ((!stored && figure.selected) || (stored && stored.selected !== figure.selected)) {
       await writeSelectionState(mode, DEFAULT_SELECTION_STATE, db)
     }
   })
@@ -391,6 +427,40 @@ export async function deleteSyncOperation(id: string, db: SalsaDatabase): Promis
   await db.syncOperations.delete(id)
 }
 
+export async function getSpeechAudio(key: string, db: SalsaDatabase = database): Promise<SpeechAudioCacheRecord | null> {
+  const record = await db.speechAudio.get(key)
+  if (!record) return null
+  if (!isBlob(record.blob) || record.byteLength <= 0 || record.byteLength > MAX_SPEECH_AUDIO_BYTES || record.blob.size !== record.byteLength || record.mimeType !== 'audio/mpeg') {
+    await db.speechAudio.delete(key)
+    return null
+  }
+  const lastUsedAt = Date.now()
+  const refreshed = {
+    ...record,
+    blob: record.blob.slice(0, record.blob.size, record.blob.type),
+    lastUsedAt,
+  }
+  await db.speechAudio.put(refreshed)
+  return refreshed
+}
+
+export async function putSpeechAudio(
+  record: Omit<SpeechAudioCacheRecord, 'lastUsedAt'> & Partial<Pick<SpeechAudioCacheRecord, 'lastUsedAt'>>,
+  db: SalsaDatabase = database,
+): Promise<void> {
+  if (record.mimeType !== 'audio/mpeg' || !isBlob(record.blob) || record.byteLength <= 0 || record.byteLength > MAX_SPEECH_AUDIO_BYTES || record.blob.size !== record.byteLength) {
+    throw new Error('Only non-empty MP3 speech audio can be cached.')
+  }
+  await db.transaction('rw', db.speechAudio, async () => {
+    await db.speechAudio.put({ ...record, lastUsedAt: record.lastUsedAt ?? Date.now() })
+    await pruneSpeechAudioCache(db)
+  })
+}
+
+export async function deleteSpeechAudio(key: string, db: SalsaDatabase = database): Promise<void> {
+  await db.speechAudio.delete(key)
+}
+
 async function getLibraryData(mode: PracticeMode, db: SalsaDatabase): Promise<PracticeLibrarySnapshot> {
   const [figures, presets, selection] = await Promise.all([
     listFigures(mode, db),
@@ -519,6 +589,8 @@ function toFigure(record: FigureRecord, mode: PracticeMode): Figure {
     selected: record.selected,
     frequency: record.frequency,
     practiceMode: mode,
+    spokenText: normalizeSpokenText(record.spokenText),
+    speechLocale: validSpeechLocale(record.speechLocale, defaultSpeechLocale(record.id, mode)),
   }
 }
 
@@ -580,7 +652,8 @@ function sanitizePreferences(value?: LegacySessionPreferences): SessionPreferenc
     : value?.claveDirection === 'two-three'
       ? 'salsa-two-three'
       : 'salsa-three-two'
-  return { bpm, durationMs, rhythmPattern }
+  const spokenCallsEnabled = value?.spokenCallsEnabled !== false
+  return { bpm, durationMs, rhythmPattern, spokenCallsEnabled }
 }
 
 function validPracticeMode(value: unknown): PracticeMode {
@@ -593,7 +666,55 @@ function starter(
   durationEightCounts: number,
   practiceMode: PracticeMode,
 ): Figure {
-  return { id, name, durationEightCounts, selected: true, frequency: 'normal', practiceMode }
+  return {
+    id,
+    name,
+    durationEightCounts,
+    selected: true,
+    frequency: 'normal',
+    practiceMode,
+    spokenText: null,
+    speechLocale: defaultSpeechLocale(id, practiceMode),
+  }
+}
+
+function applySpeechDefaults(record: FigureRecord, mode: PracticeMode): void {
+  record.spokenText = normalizeSpokenText(record.spokenText)
+  record.speechLocale = validSpeechLocale(record.speechLocale, defaultSpeechLocale(record.id, mode))
+}
+
+function normalizeSpokenText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+function validSpeechLocale(value: unknown, fallback: SpeechLocale): SpeechLocale {
+  return typeof value === 'string' && SPEECH_LOCALES.includes(value as SpeechLocale) ? value as SpeechLocale : fallback
+}
+
+function defaultSpeechLocale(id: string | undefined, mode: PracticeMode): SpeechLocale {
+  return mode === 'solo' && id === 'starter-solo-echo' ? 'en-US' : 'es-ES'
+}
+
+async function pruneSpeechAudioCache(db: SalsaDatabase): Promise<void> {
+  const records = await db.speechAudio.orderBy('lastUsedAt').toArray()
+  let bytes = records.reduce((total, record) => total + Math.max(0, record.byteLength), 0)
+  let count = records.length
+  const expired: string[] = []
+  for (const record of records) {
+    if (count <= MAX_SPEECH_CACHE_RECORDS && bytes <= MAX_SPEECH_CACHE_BYTES) break
+    expired.push(record.key)
+    count -= 1
+    bytes -= Math.max(0, record.byteLength)
+  }
+  if (expired.length > 0) await db.speechAudio.bulkDelete(expired)
+}
+
+function isBlob(value: unknown): value is Blob {
+  return typeof value === 'object' && value !== null
+    && typeof (value as Blob).size === 'number'
+    && typeof (value as Blob).type === 'string'
+    && typeof (value as Blob).arrayBuffer === 'function'
+    && typeof (value as Blob).slice === 'function'
 }
 
 function createId(prefix: string): string {

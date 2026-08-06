@@ -5,8 +5,8 @@ import type { Figure, FigurePreset } from '../../src/core'
 import { ChooseFiguresScreen } from '../../src/ui'
 
 const figures: Figure[] = [
-  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal', practiceMode: 'rueda' },
-  { id: 'two', name: 'Vacílala', durationEightCounts: 2, selected: false, frequency: 'normal', practiceMode: 'rueda' },
+  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal', practiceMode: 'rueda', spokenText: null, speechLocale: 'es-ES' },
+  { id: 'two', name: 'Vacílala', durationEightCounts: 2, selected: false, frequency: 'normal', practiceMode: 'rueda', spokenText: null, speechLocale: 'es-ES' },
 ]
 const presets: FigurePreset[] = [
   { id: 'all', name: 'All figures', figureIds: ['one', 'two'], practiceMode: 'rueda' },
@@ -37,7 +37,30 @@ describe('ChooseFiguresScreen', () => {
     await user.clear(duration)
     await user.type(duration, '3')
     await user.click(screen.getByRole('button', { name: 'Save' }))
-    expect(onSaveFigure).toHaveBeenCalledWith(null, 'Setenta', 3)
+    expect(onSaveFigure).toHaveBeenCalledWith(null, 'Setenta', 3, null, 'es-ES')
+  })
+
+  it('requires sign-in to add speech settings to a new figure', async () => {
+    const user = userEvent.setup()
+    renderChooser({ signedIn: false })
+    await user.click(screen.getByRole('button', { name: 'Add figure' }))
+    expect(screen.getByRole('group', { name: 'Spoken call' })).toBeDisabled()
+    expect(screen.getByText(/Sign in to add or change a voice/)).toBeVisible()
+  })
+
+  it('keeps figure-editor scrolling inside the modal and locks the page behind it', async () => {
+    const user = userEvent.setup()
+    renderChooser()
+
+    await user.click(screen.getByRole('button', { name: 'Edit Enchufla' }))
+
+    expect(screen.getByRole('dialog', { name: 'Edit Rueda figure' })).toHaveClass('figure-editor-dialog')
+    expect(document.body.style.overflow).toBe('hidden')
+    expect(document.documentElement.style.overflow).toBe('hidden')
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(document.body.style.overflow).toBe('')
+    expect(document.documentElement.style.overflow).toBe('')
   })
 
   it('applies a preset and closes the popup', async () => {
@@ -72,9 +95,11 @@ function renderChooser(overrides: Partial<React.ComponentProps<typeof ChooseFigu
     figures,
     presets,
     activePresetId: null,
+    signedIn: true,
     onDone: vi.fn(),
     onToggle: vi.fn(),
     onSaveFigure: vi.fn(async () => true),
+    onPreviewFigure: vi.fn(async () => true),
     onDeleteFigure: vi.fn(),
     onRestore: vi.fn(),
     onApplyPreset: vi.fn(),

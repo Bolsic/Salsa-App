@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { Figure, FigurePreset, FrequencyLevel, PracticeMode, RhythmPattern } from '../core'
+import type { Figure, FigurePreset, FrequencyLevel, PracticeMode, RhythmPattern, SpeechLocale } from '../core'
+import { SPEECH_LOCALES } from '../core'
 import {
   deleteSyncOperation,
   enqueuePracticeDataSync,
@@ -36,6 +37,7 @@ interface RemoteSettings {
   active_preset_id: string | null
   active_solo_preset_id: string | null
   active_practice_mode: string
+  spoken_calls_enabled: boolean
 }
 
 interface RemotePreset {
@@ -43,6 +45,13 @@ interface RemotePreset {
   name: string
   figure_ids: string[]
   sort_order: number
+}
+
+interface RemoteFigureSpeech {
+  practice_mode: string
+  figure_id: string
+  spoken_text: string | null
+  speech_locale: string
 }
 
 export class CloudSyncService {
@@ -65,29 +74,32 @@ export class CloudSyncService {
     this.onStatus('syncing')
     try {
       await this.flush()
-      const [settingsResult, figuresResult, presetsResult, soloFiguresResult, soloPresetsResult] = await Promise.all([
-        this.client.from('account_settings').select('bpm,duration_ms,rhythm_pattern,active_preset_id,active_solo_preset_id,active_practice_mode').eq('user_id', this.userId).maybeSingle(),
+      const [settingsResult, figuresResult, presetsResult, soloFiguresResult, soloPresetsResult, speechResult] = await Promise.all([
+        this.client.from('account_settings').select('bpm,duration_ms,rhythm_pattern,active_preset_id,active_solo_preset_id,active_practice_mode,spoken_calls_enabled').eq('user_id', this.userId).maybeSingle(),
         this.client.from('user_figures').select('id,name,duration_eight_counts,selected,frequency,sort_order').eq('user_id', this.userId).order('sort_order'),
         this.client.from('user_figure_presets').select('id,name,figure_ids,sort_order').eq('user_id', this.userId).order('sort_order'),
         this.client.from('user_solo_figures').select('id,name,duration_eight_counts,selected,frequency,sort_order').eq('user_id', this.userId).order('sort_order'),
         this.client.from('user_solo_figure_presets').select('id,name,figure_ids,sort_order').eq('user_id', this.userId).order('sort_order'),
+        this.client.from('user_figure_speech').select('practice_mode,figure_id,spoken_text,speech_locale').eq('user_id', this.userId),
       ])
       if (settingsResult.error) throw settingsResult.error
       if (figuresResult.error) throw figuresResult.error
       if (presetsResult.error) throw presetsResult.error
       if (soloFiguresResult.error) throw soloFiguresResult.error
       if (soloPresetsResult.error) throw soloPresetsResult.error
+      if (speechResult.error) throw speechResult.error
 
       if (settingsResult.data) {
         const settings = settingsResult.data as RemoteSettings
+        const speech = speechMap((speechResult.data ?? []) as RemoteFigureSpeech[])
         await replacePracticeData({
           rueda: {
-            figures: ((figuresResult.data ?? []) as RemoteFigure[]).map((record) => fromRemoteFigure(record, 'rueda')),
+            figures: ((figuresResult.data ?? []) as RemoteFigure[]).map((record) => fromRemoteFigure(record, 'rueda', speech)),
             presets: ((presetsResult.data ?? []) as RemotePreset[]).map((record) => fromRemotePreset(record, 'rueda')),
             selection: { activePresetId: settings.active_preset_id },
           },
           solo: {
-            figures: ((soloFiguresResult.data ?? []) as RemoteFigure[]).map((record) => fromRemoteFigure(record, 'solo')),
+            figures: ((soloFiguresResult.data ?? []) as RemoteFigure[]).map((record) => fromRemoteFigure(record, 'solo', speech)),
             presets: ((soloPresetsResult.data ?? []) as RemotePreset[]).map((record) => fromRemotePreset(record, 'solo')),
             selection: { activePresetId: settings.active_solo_preset_id },
           },
@@ -203,13 +215,14 @@ export class CloudSyncService {
       return
     }
     if (operation.type === 'practice-modes-replace') {
-      const { error } = await this.client.rpc('replace_user_practice_modes', {
+      const { error } = await this.client.rpc('replace_user_practice_modes_v2', {
         p_rueda_figures: operation.payload.rueda.figures.map((figure, sortOrder) => toRemoteFigure(figure, sortOrder)),
         p_rueda_presets: operation.payload.rueda.presets.map((preset, sortOrder) => toRemotePreset(preset, sortOrder)),
         p_rueda_active_preset_id: operation.payload.rueda.selection.activePresetId,
         p_solo_figures: operation.payload.solo.figures.map((figure, sortOrder) => toRemoteFigure(figure, sortOrder)),
         p_solo_presets: operation.payload.solo.presets.map((preset, sortOrder) => toRemotePreset(preset, sortOrder)),
         p_solo_active_preset_id: operation.payload.solo.selection.activePresetId,
+        p_speech: toRemoteSpeech(operation.payload),
       })
       if (error) throw error
       return
@@ -228,6 +241,7 @@ export class CloudSyncService {
       bpm: preferences.bpm,
       duration_ms: preferences.durationMs,
       rhythm_pattern: preferences.rhythmPattern,
+      spoken_calls_enabled: preferences.spokenCallsEnabled,
     }, { onConflict: 'user_id' })
     if (error) throw error
   }
@@ -253,7 +267,12 @@ function toRemoteFigure(figure: Figure, sortOrder: number) {
   }
 }
 
-function fromRemoteFigure(record: RemoteFigure, practiceMode: PracticeMode): Figure {
+function fromRemoteFigure(
+  record: RemoteFigure,
+  practiceMode: PracticeMode,
+  speech: ReadonlyMap<string, Pick<Figure, 'spokenText' | 'speechLocale'>>,
+): Figure {
+  const pronunciation = speech.get(speechId(practiceMode, record.id))
   return {
     id: record.id,
     name: record.name,
@@ -261,6 +280,8 @@ function fromRemoteFigure(record: RemoteFigure, practiceMode: PracticeMode): Fig
     selected: record.selected,
     frequency: validFrequency(record.frequency),
     practiceMode,
+    spokenText: pronunciation?.spokenText ?? null,
+    speechLocale: pronunciation?.speechLocale ?? defaultSpeechLocale(record.id, practiceMode),
   }
 }
 
@@ -278,6 +299,7 @@ function fromRemoteSettings(record: RemoteSettings): SessionPreferences {
     bpm: Math.min(240, Math.max(80, Math.round(record.bpm))),
     durationMs: record.duration_ms === null ? null : Math.max(1, Math.round(record.duration_ms)),
     rhythmPattern: validRhythm(record.rhythm_pattern),
+    spokenCallsEnabled: record.spoken_calls_enabled !== false,
   }
 }
 
@@ -292,6 +314,44 @@ function validRhythm(value: string): RhythmPattern {
 
 function validPracticeMode(value: string): PracticeMode {
   return value === 'solo' ? 'solo' : 'rueda'
+}
+
+function toRemoteSpeech(snapshot: PracticeDataSnapshot) {
+  return (['rueda', 'solo'] as const).flatMap((practiceMode) => snapshot[practiceMode].figures.map((figure) => ({
+    practice_mode: practiceMode,
+    figure_id: figure.id,
+    spoken_text: normalizeSpokenText(figure.spokenText),
+    speech_locale: validSpeechLocale(figure.speechLocale, defaultSpeechLocale(figure.id, practiceMode)),
+  })))
+}
+
+function speechMap(records: readonly RemoteFigureSpeech[]): Map<string, Pick<Figure, 'spokenText' | 'speechLocale'>> {
+  const result = new Map<string, Pick<Figure, 'spokenText' | 'speechLocale'>>()
+  for (const record of records) {
+    const practiceMode = record.practice_mode === 'solo' ? 'solo' : record.practice_mode === 'rueda' ? 'rueda' : null
+    if (!practiceMode || !record.figure_id) continue
+    result.set(speechId(practiceMode, record.figure_id), {
+      spokenText: normalizeSpokenText(record.spoken_text),
+      speechLocale: validSpeechLocale(record.speech_locale, defaultSpeechLocale(record.figure_id, practiceMode)),
+    })
+  }
+  return result
+}
+
+function speechId(mode: PracticeMode, figureId: string): string {
+  return `${mode}\u0000${figureId}`
+}
+
+function normalizeSpokenText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+function validSpeechLocale(value: unknown, fallback: SpeechLocale): SpeechLocale {
+  return typeof value === 'string' && SPEECH_LOCALES.includes(value as SpeechLocale) ? value as SpeechLocale : fallback
+}
+
+function defaultSpeechLocale(figureId: string, mode: PracticeMode): SpeechLocale {
+  return mode === 'solo' && figureId === 'starter-solo-echo' ? 'en-US' : 'es-ES'
 }
 
 function errorMessage(error: unknown): string {

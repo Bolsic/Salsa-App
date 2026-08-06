@@ -11,22 +11,22 @@ import {
 } from '../../src/core'
 
 const figures: Figure[] = [
-  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal', practiceMode: 'rueda' },
-  { id: 'two', name: 'Dile que no', durationEightCounts: 2, selected: true, frequency: 'normal', practiceMode: 'rueda' },
+  { id: 'one', name: 'Enchufla', durationEightCounts: 1, selected: true, frequency: 'normal', practiceMode: 'rueda', spokenText: null, speechLocale: 'es-ES' },
+  { id: 'two', name: 'Dile que no', durationEightCounts: 2, selected: true, frequency: 'normal', practiceMode: 'rueda', spokenText: null, speechLocale: 'es-ES' },
 ]
 
 describe('PracticeEngine', () => {
-  it('calls a figure at beat position 4.5 and starts it on the following count 1', () => {
+  it('calls a figure at beat position 2.5 and starts it on the following count 1', () => {
     const fixture = createFixture([0, 0])
     fixture.engine.start()
     fixture.advance(8)
 
-    expect(fixture.advance(6).flat().filter(isFigureCall)).toHaveLength(0)
+    expect(fixture.advance(2).flat().filter(isFigureCall)).toHaveLength(0)
     const callEvents = fixture.advance(1)[0]
     expect(callEvents.find(isFigureCall)?.figure.id).toBe('one')
-    expect(CALL_HALF_BEAT).toBe(7)
+    expect(CALL_HALF_BEAT).toBe(3)
 
-    const boundaryEvents = fixture.advance(9).at(-1) ?? []
+    const boundaryEvents = fixture.advance(13).at(-1) ?? []
     expect(boundaryEvents.find((event) => event.type === 'action-started')?.action.type).toBe('figure')
     expect(fixture.engine.snapshot().count).toBe(1)
   })
@@ -76,7 +76,7 @@ describe('PracticeEngine', () => {
     fixture.engine.resume()
     fixture.advance(8)
     expect(fixture.engine.snapshot().phase).toBe('basic')
-    fixture.advance(6)
+    fixture.advance(2)
     expect(fixture.engine.advanceHalfBeat().some(isFigureCall)).toBe(true)
   })
 
@@ -157,7 +157,15 @@ function createFixture(
 }
 
 function defaultConfig(bpm = 180, durationMs: number | null = null): PracticeConfig {
-  return { bpm, sessionDurationMs: durationMs, figures, practiceMode: 'rueda', rhythmPattern: 'salsa-three-two', basicGapRange: [1, 3] }
+  return {
+    bpm,
+    sessionDurationMs: durationMs,
+    figures,
+    practiceMode: 'rueda',
+    rhythmPattern: 'salsa-three-two',
+    basicGapRange: [1, 3],
+    spokenCallsEnabled: true,
+  }
 }
 
 function isFigureCall(event: PracticeEvent): event is Extract<PracticeEvent, { type: 'figure-called' }> {

@@ -1,14 +1,23 @@
-import { useState } from 'react'
-import type { Figure, FigurePreset, PracticeMode } from '../core'
+import { useEffect, useState } from 'react'
+import type { Figure, FigurePreset, PracticeMode, SpeechLocale } from '../core'
+import { isGuestStarterSpeech } from '../speech'
 
 interface Props {
   figures: Figure[]
   presets: FigurePreset[]
   practiceMode: PracticeMode
   activePresetId: string | null
+  signedIn: boolean
   onDone: () => void
   onToggle: (figure: Figure, selected: boolean) => void
-  onSaveFigure: (id: string | null, name: string, duration: number) => Promise<boolean>
+  onSaveFigure: (
+    id: string | null,
+    name: string,
+    duration: number,
+    spokenText: string | null,
+    speechLocale: SpeechLocale,
+  ) => Promise<boolean>
+  onPreviewFigure: (figure: Pick<Figure, 'id' | 'name' | 'spokenText' | 'speechLocale' | 'practiceMode'>) => Promise<boolean>
   onDeleteFigure: (figure: Figure) => void
   onRestore: () => void
   onApplyPreset: (preset: FigurePreset) => void
@@ -23,9 +32,27 @@ export function ChooseFiguresScreen(props: Props) {
   const [presetsOpen, setPresetsOpen] = useState(false)
   const [presetEditor, setPresetEditor] = useState<FigurePreset | 'new' | null>(null)
   const [deletingPreset, setDeletingPreset] = useState<FigurePreset | null>(null)
+  const dialogOpen = figureEditor !== null
+    || deletingFigure !== null
+    || restoring
+    || presetsOpen
+    || presetEditor !== null
+    || deletingPreset !== null
   const chosen = props.figures.filter((figure) => figure.selected)
   const unchosen = props.figures.filter((figure) => !figure.selected)
   const practiceLabel = modeLabel(props.practiceMode)
+
+  useEffect(() => {
+    if (!dialogOpen) return
+    const bodyOverflow = document.body.style.overflow
+    const documentOverflow = document.documentElement.style.overflow
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = bodyOverflow
+      document.documentElement.style.overflow = documentOverflow
+    }
+  }, [dialogOpen])
 
   return (
     <main className="screen chooser-screen">
@@ -39,6 +66,7 @@ export function ChooseFiguresScreen(props: Props) {
       <FigureSection
         title="Chosen"
         figures={chosen}
+        signedIn={props.signedIn}
         emptyMessage="No figures chosen. Choose at least one before starting practice."
         onToggle={(figure) => props.onToggle(figure, false)}
         onEdit={setFigureEditor}
@@ -46,6 +74,7 @@ export function ChooseFiguresScreen(props: Props) {
       <FigureSection
         title="Unchosen"
         figures={unchosen}
+        signedIn={props.signedIn}
         emptyMessage="Every figure is currently chosen."
         onToggle={(figure) => props.onToggle(figure, true)}
         onEdit={setFigureEditor}
@@ -60,13 +89,21 @@ export function ChooseFiguresScreen(props: Props) {
         <FigureEditor
           figure={figureEditor === 'new' ? null : figureEditor}
           practiceMode={props.practiceMode}
+          signedIn={props.signedIn}
           onDismiss={() => setFigureEditor(null)}
           onDelete={figureEditor === 'new' ? undefined : () => {
             setDeletingFigure(figureEditor)
             setFigureEditor(null)
           }}
-          onSave={async (name, duration) => {
-            if (await props.onSaveFigure(figureEditor === 'new' ? null : figureEditor.id, name, duration)) setFigureEditor(null)
+          onPreview={props.onPreviewFigure}
+          onSave={async (name, duration, spokenText, speechLocale) => {
+            if (await props.onSaveFigure(
+              figureEditor === 'new' ? null : figureEditor.id,
+              name,
+              duration,
+              spokenText,
+              speechLocale,
+            )) setFigureEditor(null)
           }}
         />
       )}
@@ -148,12 +185,14 @@ export function ChooseFiguresScreen(props: Props) {
 function FigureSection({
   title,
   figures,
+  signedIn,
   emptyMessage,
   onToggle,
   onEdit,
 }: {
   title: string
   figures: Figure[]
+  signedIn: boolean
   emptyMessage: string
   onToggle: (figure: Figure) => void
   onEdit: (figure: Figure) => void
@@ -175,7 +214,7 @@ function FigureSection({
                 aria-label={`${title === 'Chosen' ? 'Unchoose' : 'Choose'} ${figure.name}`}
               >
                 <strong>{figure.name}</strong>
-                <span>{figure.durationEightCounts} eight-count{figure.durationEightCounts === 1 ? '' : 's'}</span>
+                <span>{figure.durationEightCounts} eight-count{figure.durationEightCounts === 1 ? '' : 's'} · {speechDescription(figure, signedIn)}</span>
               </button>
               <button className="text-button figure-edit" type="button" onClick={() => onEdit(figure)} aria-label={`Edit ${figure.name}`}>Edit</button>
             </article>
@@ -302,29 +341,78 @@ function PresetEditor({
 function FigureEditor({
   figure,
   practiceMode,
+  signedIn,
   onDismiss,
   onSave,
+  onPreview,
   onDelete,
 }: {
   figure: Figure | null
   practiceMode: PracticeMode
+  signedIn: boolean
   onDismiss: () => void
-  onSave: (name: string, duration: number) => void
+  onSave: (name: string, duration: number, spokenText: string | null, speechLocale: SpeechLocale) => void
+  onPreview: (figure: Pick<Figure, 'id' | 'name' | 'spokenText' | 'speechLocale' | 'practiceMode'>) => Promise<boolean>
   onDelete?: () => void
 }) {
   const [name, setName] = useState(figure?.name ?? '')
   const [duration, setDuration] = useState(String(figure?.durationEightCounts ?? 1))
+  const [spokenText, setSpokenText] = useState(figure?.spokenText ?? '')
+  const [speechLocale, setSpeechLocale] = useState<SpeechLocale>(figure?.speechLocale ?? 'es-ES')
+  const [previewing, setPreviewing] = useState(false)
+  const [previewFailed, setPreviewFailed] = useState(false)
   const parsedDuration = Number(duration)
   const valid = name.trim().length > 0 && Number.isInteger(parsedDuration) && parsedDuration >= 1 && parsedDuration <= 16
 
   return (
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onDismiss() }}>
-      <section className="dialog" role="dialog" aria-modal="true" aria-labelledby="figure-editor-title">
+      <section className="dialog figure-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="figure-editor-title">
         <h2 id="figure-editor-title">{figure ? `Edit ${modeLabel(practiceMode)} figure` : `Add ${modeLabel(practiceMode)} figure`}</h2>
         <label>
           Figure name
           <input autoFocus value={name} maxLength={80} onChange={(event) => setName(event.target.value)} />
         </label>
+        <fieldset className="speech-editor" disabled={!signedIn}>
+          <legend>Spoken call</legend>
+          <label>
+            Short call (optional)
+            <input
+              value={spokenText}
+              maxLength={80}
+              placeholder={name.trim() || 'Uses the figure name'}
+              onChange={(event) => setSpokenText(event.target.value)}
+            />
+          </label>
+          <label>
+            Pronunciation language
+            <select value={speechLocale} onChange={(event) => setSpeechLocale(event.target.value as SpeechLocale)}>
+              <option value="en-US">English</option>
+              <option value="es-ES">Spanish</option>
+              <option value="sr-Latn-RS">Serbian — Latin</option>
+              <option value="sr-RS">Serbian — Cyrillic</option>
+            </select>
+          </label>
+          <button
+            className="secondary-button"
+            type="button"
+            disabled={!valid || previewing}
+            onClick={() => {
+              setPreviewing(true)
+              setPreviewFailed(false)
+              void onPreview({
+                id: figure?.id ?? 'preview-custom-figure',
+                name: name.trim(),
+                spokenText: spokenText.trim() || null,
+                speechLocale,
+                practiceMode,
+              }).then((played) => setPreviewFailed(!played)).finally(() => setPreviewing(false))
+            }}
+          >
+            {previewing ? 'Preparing voice…' : 'Preview voice'}
+          </button>
+        </fieldset>
+        {!signedIn && <p className="field-message">Sign in to add or change a voice for this figure. It will use the cue sound until then.</p>}
+        {previewFailed && <p className="field-message">The voice could not be prepared. Try again when you are online.</p>}
         <label>
           Number of eight-counts (1–16)
           <input type="number" inputMode="numeric" min="1" max="16" value={duration} onChange={(event) => setDuration(event.target.value)} />
@@ -334,7 +422,12 @@ function FigureEditor({
           {onDelete && <button className="danger-text" type="button" onClick={onDelete}>Delete</button>}
           <span />
           <button className="text-button" type="button" onClick={onDismiss}>Cancel</button>
-          <button className="primary-button" type="button" disabled={!valid} onClick={() => onSave(name.trim(), parsedDuration)}>Save</button>
+          <button
+            className="primary-button"
+            type="button"
+            disabled={!valid}
+            onClick={() => onSave(name.trim(), parsedDuration, spokenText.trim() || null, speechLocale)}
+          >Save</button>
         </div>
       </section>
     </div>
@@ -389,4 +482,16 @@ function restoreDescription(mode: PracticeMode, figures: Figure[], presets: Figu
 
 function modeLabel(mode: PracticeMode): string {
   return mode === 'rueda' ? 'Rueda' : 'Solo'
+}
+
+function speechLocaleLabel(locale: SpeechLocale): string {
+  if (locale === 'en-US') return 'English'
+  if (locale === 'sr-Latn-RS') return 'Serbian Latin'
+  if (locale === 'sr-RS') return 'Serbian Cyrillic'
+  return 'Spanish'
+}
+
+function speechDescription(figure: Figure, signedIn: boolean): string {
+  if (signedIn || isGuestStarterSpeech(figure)) return `${speechLocaleLabel(figure.speechLocale)} call`
+  return 'Cue only · sign in for voice'
 }

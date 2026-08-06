@@ -1,10 +1,12 @@
 import type {
   AnnouncementOutput,
+  Figure,
   PracticeConfig,
   PracticeSnapshot,
   RhythmPattern,
   RhythmOutput,
 } from '../core'
+import { figureSpeechText, type SpeechAudioClip } from '../speech/types'
 
 const THREE_TWO_CLAVE = new Set([0, 3, 6, 10, 12])
 const TWO_THREE_CLAVE = new Set([2, 4, 8, 11, 14])
@@ -39,12 +41,27 @@ interface SampleBank {
   cue: AudioBuffer
 }
 
+interface PreparedAnnouncement {
+  signature: string
+  buffer: AudioBuffer
+}
+
+const SPEECH_GAIN = 1
+const RHYTHM_DUCK_GAIN = 0.3
+const DUCK_ATTACK_SECONDS = 0.025
+const DUCK_RELEASE_SECONDS = 0.09
+const SPEECH_SILENCE_THRESHOLD = 0.003
+const SPEECH_SILENCE_PADDING_SECONDS = 0.04
+
 export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
   private context: AudioContext | null = null
   private samples: SampleBank | null = null
   private loading: Promise<void> | null = null
   private sessionGain: GainNode | null = null
+  private rhythmGain: GainNode | null = null
+  private announcementGain: GainNode | null = null
   private sources = new Set<AudioBufferSourceNode>()
+  private announcements = new Map<string, PreparedAnnouncement>()
   private sessionActive = false
   private intentionallyChangingState = false
 
@@ -59,6 +76,7 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
     this.intentionallyChangingState = true
     try {
       if (context.state !== 'running') await context.resume()
+      if (context.state !== 'running') throw new Error('Audio is waiting for a user gesture.')
     } finally {
       this.intentionallyChangingState = false
     }
@@ -68,7 +86,7 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
 
   beginSession(): void {
     this.sessionActive = true
-    this.ensureSessionGain()
+    this.ensureSessionGraph()
   }
 
   scheduleRhythm(
@@ -79,22 +97,74 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
   ): void {
     const samples = this.requireSamples()
     if (snapshot.phase === 'count-in') {
-      if (musicalHalfBeat % 2 === 0) this.scheduleBuffer(samples.countIn, atSeconds, 0.74)
+      if (musicalHalfBeat % 2 === 0) this.scheduleRhythmBuffer(samples.countIn, atSeconds, 0.74)
       return
     }
     if (snapshot.phase === 'paused' || snapshot.phase === 'completed' || snapshot.phase === 'idle') return
 
     for (const voice of rhythmVoicesAtHalfBeat(config.rhythmPattern, musicalHalfBeat)) {
-      if (voice === 'clave') this.scheduleBuffer(samples.clave, atSeconds, 0.82)
-      else if (voice === 'conga-slap') this.scheduleBuffer(samples.congaSlap, atSeconds, 0.63)
-      else if (voice === 'conga-open') this.scheduleBuffer(samples.congaOpen, atSeconds, 0.72)
-      else if (voice === 'metronome-accent') this.scheduleBuffer(samples.metronomeAccent, atSeconds, 0.92)
-      else this.scheduleBuffer(samples.metronomeTick, atSeconds, 0.54)
+      if (voice === 'clave') this.scheduleRhythmBuffer(samples.clave, atSeconds, 0.82)
+      else if (voice === 'conga-slap') this.scheduleRhythmBuffer(samples.congaSlap, atSeconds, 0.63)
+      else if (voice === 'conga-open') this.scheduleRhythmBuffer(samples.congaOpen, atSeconds, 0.72)
+      else if (voice === 'metronome-accent') this.scheduleRhythmBuffer(samples.metronomeAccent, atSeconds, 0.92)
+      else this.scheduleRhythmBuffer(samples.metronomeTick, atSeconds, 0.54)
     }
   }
 
   scheduleCue(atSeconds: number): void {
-    this.scheduleBuffer(this.requireSamples().cue, atSeconds, 0.9)
+    this.scheduleAnnouncementBuffer(this.requireSamples().cue, atSeconds, 0.9)
+  }
+
+  hasPreparedAnnouncement(figure: Figure, maxDurationSeconds = Number.POSITIVE_INFINITY): boolean {
+    const announcement = this.announcements.get(figure.id)
+    return announcement?.signature === announcementSignature(figure)
+      && announcement.buffer.duration <= maxDurationSeconds
+  }
+
+  async prepareAnnouncement(
+    figure: Figure,
+    clip: SpeechAudioClip,
+    maxDurationSeconds = Number.POSITIVE_INFINITY,
+  ): Promise<boolean> {
+    if (this.hasPreparedAnnouncement(figure, maxDurationSeconds)) return true
+    try {
+      const context = this.requireContext()
+      const decoded = await context.decodeAudioData(clip.bytes.slice(0))
+      const buffer = decoded.duration > maxDurationSeconds
+        ? trimDecodedSilence(context, decoded)
+        : decoded
+      if (!buffer) {
+        this.announcements.delete(figure.id)
+        return false
+      }
+      if (buffer.duration > maxDurationSeconds) {
+        this.announcements.delete(figure.id)
+        return false
+      }
+      this.announcements.set(figure.id, { signature: announcementSignature(figure), buffer })
+      return true
+    } catch {
+      this.announcements.delete(figure.id)
+      return false
+    }
+  }
+
+  scheduleAnnouncement(atSeconds: number, figure: Figure): 'speech' | 'fallback' {
+    const announcement = this.announcements.get(figure.id)
+    if (!announcement || announcement.signature !== announcementSignature(figure)) {
+      this.scheduleCue(atSeconds)
+      return 'fallback'
+    }
+
+    const rhythmGain = this.requireRhythmGain()
+    this.scheduleAnnouncementBuffer(
+      announcement.buffer,
+      atSeconds,
+      SPEECH_GAIN,
+      () => this.restoreRhythmGain(rhythmGain),
+    )
+    this.scheduleRhythmDuck(atSeconds, announcement.buffer.duration)
+    return 'speech'
   }
 
   cancel(): void {
@@ -104,6 +174,14 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
       this.sessionGain.gain.cancelScheduledValues(now)
       this.sessionGain.gain.setValueAtTime(0, now)
     }
+    if (this.rhythmGain) {
+      this.rhythmGain.gain.cancelScheduledValues(now)
+      this.rhythmGain.gain.setValueAtTime(0, now)
+    }
+    if (this.announcementGain) {
+      this.announcementGain.gain.cancelScheduledValues(now)
+      this.announcementGain.gain.setValueAtTime(0, now)
+    }
     for (const source of this.sources) {
       try {
         source.stop()
@@ -112,8 +190,12 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
       }
     }
     this.sources.clear()
+    this.rhythmGain?.disconnect()
+    this.announcementGain?.disconnect()
     this.sessionGain?.disconnect()
     this.sessionGain = null
+    this.rhythmGain = null
+    this.announcementGain = null
   }
 
   async close(): Promise<void> {
@@ -145,29 +227,88 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
     return this.context
   }
 
-  private ensureSessionGain(): GainNode {
+  private ensureSessionGraph(): void {
     if (!this.sessionGain) {
-      this.sessionGain = this.requireContext().createGain()
+      const context = this.requireContext()
+      this.sessionGain = context.createGain()
       this.sessionGain.gain.value = 1
-      this.sessionGain.connect(this.requireContext().destination)
+      this.rhythmGain = context.createGain()
+      this.rhythmGain.gain.value = 1
+      this.announcementGain = context.createGain()
+      this.announcementGain.gain.value = 1
+      this.rhythmGain.connect(this.sessionGain)
+      this.announcementGain.connect(this.sessionGain)
+      this.sessionGain.connect(context.destination)
     }
-    return this.sessionGain
   }
 
-  private scheduleBuffer(buffer: AudioBuffer, atSeconds: number, gain: number): void {
+  private scheduleRhythmBuffer(buffer: AudioBuffer, atSeconds: number, gain: number): void {
+    this.ensureSessionGraph()
+    this.scheduleBuffer(buffer, atSeconds, gain, this.requireRhythmGain())
+  }
+
+  private scheduleAnnouncementBuffer(
+    buffer: AudioBuffer,
+    atSeconds: number,
+    gain: number,
+    onEnded?: () => void,
+  ): void {
+    this.ensureSessionGraph()
+    this.scheduleBuffer(buffer, atSeconds, gain, this.requireAnnouncementGain(), onEnded)
+  }
+
+  private scheduleBuffer(
+    buffer: AudioBuffer,
+    atSeconds: number,
+    gain: number,
+    output: AudioNode,
+    onEnded?: () => void,
+  ): void {
     const context = this.requireContext()
     const source = context.createBufferSource()
     const voiceGain = context.createGain()
     source.buffer = buffer
     voiceGain.gain.value = gain
-    source.connect(voiceGain).connect(this.ensureSessionGain())
+    source.connect(voiceGain).connect(output)
     this.sources.add(source)
     source.addEventListener('ended', () => {
       this.sources.delete(source)
       source.disconnect()
       voiceGain.disconnect()
+      onEnded?.()
     })
     source.start(Math.max(atSeconds, context.currentTime))
+  }
+
+  private scheduleRhythmDuck(atSeconds: number, duration: number): void {
+    const context = this.requireContext()
+    const gain = this.requireRhythmGain().gain
+    const start = Math.max(atSeconds, context.currentTime)
+    const end = start + Math.max(0, duration)
+    gain.setValueAtTime(1, start)
+    gain.linearRampToValueAtTime(RHYTHM_DUCK_GAIN, start + DUCK_ATTACK_SECONDS)
+    gain.setValueAtTime(RHYTHM_DUCK_GAIN, end)
+    gain.linearRampToValueAtTime(1, end + DUCK_RELEASE_SECONDS)
+    gain.setValueAtTime(1, end + DUCK_RELEASE_SECONDS + 0.001)
+  }
+
+  private restoreRhythmGain(expectedRhythmGain: GainNode): void {
+    if (!this.sessionActive || !this.context || this.rhythmGain !== expectedRhythmGain) return
+    const now = this.context.currentTime
+    const gain = expectedRhythmGain.gain
+    gain.cancelScheduledValues(now)
+    gain.setTargetAtTime(1, now, DUCK_RELEASE_SECONDS / 3)
+    gain.setValueAtTime(1, now + DUCK_RELEASE_SECONDS)
+  }
+
+  private requireRhythmGain(): GainNode {
+    if (!this.rhythmGain) throw new Error('An audio session has not started.')
+    return this.rhythmGain
+  }
+
+  private requireAnnouncementGain(): GainNode {
+    if (!this.announcementGain) throw new Error('An audio session has not started.')
+    return this.announcementGain
   }
 
   private async loadSamples(context: AudioContext): Promise<void> {
@@ -207,6 +348,36 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
     if (!this.samples) throw new Error('Audio samples have not loaded.')
     return this.samples
   }
+}
+
+function trimDecodedSilence(context: BaseAudioContext, buffer: AudioBuffer): AudioBuffer | null {
+  let firstAudibleFrame = buffer.length
+  let lastAudibleFrame = -1
+
+  for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+    const values = buffer.getChannelData(channel)
+    for (let frame = 0; frame < values.length; frame += 1) {
+      if (Math.abs(values[frame]) < SPEECH_SILENCE_THRESHOLD) continue
+      firstAudibleFrame = Math.min(firstAudibleFrame, frame)
+      lastAudibleFrame = Math.max(lastAudibleFrame, frame)
+    }
+  }
+
+  if (lastAudibleFrame < 0) return null
+  const paddingFrames = Math.ceil(buffer.sampleRate * SPEECH_SILENCE_PADDING_SECONDS)
+  const startFrame = Math.max(0, firstAudibleFrame - paddingFrames)
+  const endFrame = Math.min(buffer.length, lastAudibleFrame + paddingFrames + 1)
+  if (startFrame === 0 && endFrame === buffer.length) return buffer
+
+  const trimmed = context.createBuffer(buffer.numberOfChannels, endFrame - startFrame, buffer.sampleRate)
+  for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+    trimmed.getChannelData(channel).set(buffer.getChannelData(channel).subarray(startFrame, endFrame))
+  }
+  return trimmed
+}
+
+function announcementSignature(figure: Figure): string {
+  return `${figure.speechLocale}\u0000${figureSpeechText(figure)}`
 }
 
 function synthTone(context: BaseAudioContext, frequency: number, seconds: number, decay: number): AudioBuffer {

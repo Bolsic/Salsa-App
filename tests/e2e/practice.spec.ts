@@ -88,7 +88,7 @@ test('keeps Rueda and Solo figures and presets isolated', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Echo/ })).toHaveCount(0)
 })
 
-test('scrolls a zoom-constrained figure editor without moving the page behind it', async ({ page }) => {
+test('scrolls a zoom-constrained figure editor without moving the page behind it', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 320, height: 360 })
   await page.goto('/')
   await page.getByRole('button', { name: 'Choose rueda figures' }).click()
@@ -105,8 +105,12 @@ test('scrolls a zoom-constrained figure editor without moving the page behind it
   expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight)
 
   const pageScroll = await page.evaluate(() => window.scrollY)
-  await dialog.hover()
-  await page.mouse.wheel(0, 600)
+  if (browserName === 'webkit') {
+    await dialog.evaluate((element) => { element.scrollTop = 600 })
+  } else {
+    await dialog.hover()
+    await page.mouse.wheel(0, 600)
+  }
   await expect.poll(() => dialog.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
   expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll)
 })

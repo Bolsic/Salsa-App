@@ -24,6 +24,7 @@ export function PracticeScreen({ snapshot, practiceMode, bpm, durationMs, wakeWa
 
   return (
     <main className="screen practice-screen">
+      {wakeWarning && <p className="wake-warning" role="status">{wakeWarning}</p>}
       <div className="practice-status">
         <p className="eyebrow">{practiceMode === 'rueda' ? 'Rueda' : 'Solo'} · {remaining === null ? 'Open session' : formatTime(remaining)}</p>
         <h1>{actionName}</h1>
@@ -41,7 +42,6 @@ export function PracticeScreen({ snapshot, practiceMode, bpm, durationMs, wakeWa
           </aside>
         )}
 
-        {wakeWarning && <p className="warning-banner">{wakeWarning}</p>}
         {speechWarning && <p className="warning-banner">{speechWarning}</p>}
 
         {phase === 'paused' && (

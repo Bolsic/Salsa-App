@@ -23,6 +23,16 @@ const snapshot: PracticeSnapshot = {
 }
 
 describe('PracticeScreen spoken-call accessibility', () => {
+  it('places the wake-lock warning in a compact banner at the top', () => {
+    const warning = 'Keep this app visible. Your browser could not prevent the screen from locking; disable auto-lock if needed.'
+    renderScreen({ wakeWarning: warning })
+
+    const banner = screen.getByRole('status')
+    expect(banner).toHaveClass('wake-warning')
+    expect(banner).toHaveTextContent(warning)
+    expect(banner.parentElement?.firstElementChild).toBe(banner)
+  })
+
   it('avoids a duplicate live announcement when synthesized speech is ready', () => {
     renderScreen({ spokenCallsEnabled: true, unavailableSpeechFigureIds: [] })
     expect(screen.getByText('Next').closest('aside')).toHaveAttribute('aria-live', 'off')

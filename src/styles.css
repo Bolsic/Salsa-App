@@ -190,6 +190,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); min-height: 32px
 .split-actions { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; }
 
 .practice-screen { display: flex; flex-direction: column; overflow: hidden; }
+.wake-warning { flex: 0 0 auto; width: 100%; padding: 6px 9px; margin: 0 0 6px; border: 1px solid #66582f; border-radius: 9px; color: #dbc98f; background: #242116; font-size: .68rem; line-height: 1.25; text-align: left; }
 .practice-status { display: flex; flex: 1; min-height: 0; align-items: center; justify-content: center; flex-direction: column; text-align: center; }
 .practice-status h1 { max-width: 100%; margin: 8px 0 0; overflow-wrap: anywhere; font-size: clamp(2rem, 9vw, 3.2rem); line-height: 1.03; }
 .count { color: var(--accent); font-size: clamp(8rem, 43vw, 13rem); font-weight: 950; line-height: .95; letter-spacing: -.08em; text-shadow: 0 0 50px rgb(244 201 93 / .14); }

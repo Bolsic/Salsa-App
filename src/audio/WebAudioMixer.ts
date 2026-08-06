@@ -156,7 +156,13 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
       return 'fallback'
     }
 
-    this.scheduleAnnouncementBuffer(announcement.buffer, atSeconds, SPEECH_GAIN)
+    const rhythmGain = this.requireRhythmGain()
+    this.scheduleAnnouncementBuffer(
+      announcement.buffer,
+      atSeconds,
+      SPEECH_GAIN,
+      () => this.restoreRhythmGain(rhythmGain),
+    )
     this.scheduleRhythmDuck(atSeconds, announcement.buffer.duration)
     return 'speech'
   }
@@ -241,12 +247,23 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
     this.scheduleBuffer(buffer, atSeconds, gain, this.requireRhythmGain())
   }
 
-  private scheduleAnnouncementBuffer(buffer: AudioBuffer, atSeconds: number, gain: number): void {
+  private scheduleAnnouncementBuffer(
+    buffer: AudioBuffer,
+    atSeconds: number,
+    gain: number,
+    onEnded?: () => void,
+  ): void {
     this.ensureSessionGraph()
-    this.scheduleBuffer(buffer, atSeconds, gain, this.requireAnnouncementGain())
+    this.scheduleBuffer(buffer, atSeconds, gain, this.requireAnnouncementGain(), onEnded)
   }
 
-  private scheduleBuffer(buffer: AudioBuffer, atSeconds: number, gain: number, output: AudioNode): void {
+  private scheduleBuffer(
+    buffer: AudioBuffer,
+    atSeconds: number,
+    gain: number,
+    output: AudioNode,
+    onEnded?: () => void,
+  ): void {
     const context = this.requireContext()
     const source = context.createBufferSource()
     const voiceGain = context.createGain()
@@ -258,6 +275,7 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
       this.sources.delete(source)
       source.disconnect()
       voiceGain.disconnect()
+      onEnded?.()
     })
     source.start(Math.max(atSeconds, context.currentTime))
   }
@@ -271,6 +289,16 @@ export class WebAudioMixer implements RhythmOutput, AnnouncementOutput {
     gain.linearRampToValueAtTime(RHYTHM_DUCK_GAIN, start + DUCK_ATTACK_SECONDS)
     gain.setValueAtTime(RHYTHM_DUCK_GAIN, end)
     gain.linearRampToValueAtTime(1, end + DUCK_RELEASE_SECONDS)
+    gain.setValueAtTime(1, end + DUCK_RELEASE_SECONDS + 0.001)
+  }
+
+  private restoreRhythmGain(expectedRhythmGain: GainNode): void {
+    if (!this.sessionActive || !this.context || this.rhythmGain !== expectedRhythmGain) return
+    const now = this.context.currentTime
+    const gain = expectedRhythmGain.gain
+    gain.cancelScheduledValues(now)
+    gain.setTargetAtTime(1, now, DUCK_RELEASE_SECONDS / 3)
+    gain.setValueAtTime(1, now + DUCK_RELEASE_SECONDS)
   }
 
   private requireRhythmGain(): GainNode {

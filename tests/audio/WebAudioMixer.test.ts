@@ -19,6 +19,7 @@ class FakeAudioParam {
   cancelScheduledValues(at: number): void { this.calls.push(['cancel', undefined, at]) }
   setValueAtTime(value: number, at: number): void { this.calls.push(['set', value, at]) }
   linearRampToValueAtTime(value: number, at: number): void { this.calls.push(['ramp', value, at]) }
+  setTargetAtTime(value: number, at: number): void { this.calls.push(['target', value, at]) }
 }
 
 class FakeNode {
@@ -131,8 +132,30 @@ describe('WebAudioMixer spoken calls', () => {
       ['ramp', 0.3, 4.025],
       ['set', 0.3, 5.2],
       ['ramp', 1, 5.29],
+      ['set', 1, 5.291],
     ])
     expect(context.gains[2].gain.calls).toEqual([])
+  })
+
+  it('restores the rhythm bus when the speech source ends', async () => {
+    const mixer = new WebAudioMixer(() => undefined)
+    await mixer.prepare()
+    await mixer.prepareAnnouncement(figure, {
+      key: 'echo-key',
+      bytes: new ArrayBuffer(4),
+      mimeType: 'audio/mpeg',
+    })
+    mixer.beginSession()
+    mixer.scheduleAnnouncement(4, figure)
+
+    context.currentTime = 5.2
+    context.sources[0].finish()
+
+    expect(context.gains[1].gain.calls.slice(-3)).toEqual([
+      ['cancel', undefined, 5.2],
+      ['target', 1, 5.2],
+      ['set', 1, 5.29],
+    ])
   })
 
   it('falls back to the existing cue without ducking when no prompt is prepared', async () => {
